@@ -30,8 +30,8 @@ If the run fails, see [Finding the error](./troubleshooting.md#finding-the-error
 ### What changes
 
 - **The sealed tiers** (Model CPU, Model GPU, orchestration) receive the release's artifact versions as instance metadata. Terraform updates each instance group's template and rolls its instances. A new `hardened_image` replaces the instances' boot disks the same way.
-- **Container images** of the new release are copied into your Artifact Registry. Images already present from the previous release are skipped.
-- **The charts** are upgraded in place (`helm upgrade`), one release after the other. Workloads roll out replica by replica.
+- **Container images** of the new release are copied into your Artifact Registry by the loader job. Images already present from the previous release are skipped.
+- **The charts** are upgraded in place (`helm upgrade`) by the deployer job, one release after the other. The job runs the deployer image of the new release. Workloads roll out replica by replica.
 
 ### What does not change
 
@@ -49,7 +49,7 @@ Two overlay files hold Helm values applied on top of the release's charts: `helm
 
 The tfvars file configures the deployment. An overlay is for a setting Fundamental support asks you to set. To add one:
 
-1. Before each install the script writes the release's effective base values to `helm-overlays/generated/<project_id>/<release>.base.yaml`. Find the value there.
+1. Before each install the script writes the release's effective base values to `helm-overlays/generated/<project_id>/<release>.base.yaml`, when `helm` (version 4 or newer) is installed on your machine. Find the value there.
 2. Put the changed value under the same path in the overlay file.
 3. Run the deploy script again. `--skip-terraform --skip-images` applies only the charts:
 
@@ -57,7 +57,7 @@ The tfvars file configures the deployment. An overlay is for a setting Fundament
    scripts/deploy/deploy.sh --tfvars terraform/my-deployment.tfvars --skip-terraform --skip-images
    ```
 
-After the fact, `helm get values <release> -n <namespace> --all` shows the installed values.
+After the fact, `helm get values <release> -n <namespace> --all` shows the installed values. It talks to the cluster, so it needs [kubectl access from your machine](./deployment-guide.md#kubectl-from-your-machine).
 
 ---
 
