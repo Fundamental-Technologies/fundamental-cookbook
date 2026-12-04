@@ -68,7 +68,6 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 | `gke_node_disk_size_gb` | number | `100` | Boot disk size (GB) for GKE platform nodes. |
 | `gke_min_node_count_per_zone` | number | `1` | Minimum nodes per zone in the platform node pool; also its start size per zone. Keep it at least 1 with customer exposure: the edge needs a node in every zone. |
 | `gke_max_node_count_per_zone` | number | `64` | Maximum nodes per zone in the platform node pool (autoscaler ceiling; mutable in place). |
-| `gke_public_control_plane` | bool | `false` | Expose the GKE control plane on a public endpoint. Dev and test only; production keeps the private endpoint. |
 | `gke_control_plane_external_access` | bool | `false` | Let the GKE control plane's DNS endpoint accept IAM-authenticated traffic from outside the VPC, for kubectl from your machine. The deploy script does not need it: its Cloud Run jobs reach the control plane from inside the VPC. `false` leaves the control plane with no path from outside. |
 | `gke_deletion_protection` | bool | `false` | Prevent accidental GKE cluster deletion. Off by default so an uninstall works without a prior apply; set `true` to guard a long-lived cluster. |
 
@@ -206,7 +205,6 @@ gke_node_machine_types      = ["n2-standard-16"]
 gke_node_disk_size_gb       = 100
 gke_min_node_count_per_zone = 1
 gke_max_node_count_per_zone = 64
-gke_public_control_plane    = false
 gke_deletion_protection     = false
 # true lets kubectl from your machine reach the control plane through the
 # IAM-gated DNS endpoint; the deploy script works without it.
