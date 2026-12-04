@@ -32,7 +32,7 @@ os.environ["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
 TF_MIN_VERSION = "1.9.0"  # terraform/versions.tf required_version
 
 # Derived from the resource types in the Terraform module. The deployment
-# itself enables container, dns and parametermanager; the rest must be on.
+# itself enables container, dns, parametermanager and run; the rest must be on.
 APIS_REQUIRED = [
     "compute.googleapis.com",
     "cloudkms.googleapis.com",
@@ -49,6 +49,7 @@ APIS_SELF_ENABLED = [
     "container.googleapis.com",
     "dns.googleapis.com",
     "parametermanager.googleapis.com",
+    "run.googleapis.com",
 ]
 
 # One permission per resource family the module creates, checked the way IAM
@@ -67,6 +68,8 @@ PERMS = [
     "compute.serviceAttachments.create",
     "container.clusters.create",
     "container.clusters.get",
+    "run.jobs.create",
+    "run.jobs.runWithOverrides",
     "cloudkms.keyRings.create",
     "cloudkms.cryptoKeys.create",
     "cloudkms.cryptoKeys.setIamPolicy",
@@ -467,6 +470,7 @@ class Preflight:
         self.hardened_image = tv.get("hardened_image", "")
         self.producer_bucket = tv.get("producer_release_bucket_name", "fun-marketplace-us")
         self.exposure = tv.get("customer_exposure_enabled", "false") == "true"
+        self.external_access = tv.get("gke_control_plane_external_access", "false") == "true"
         self.edge_cert = tv.get("edge_certificate_id", "")
         self.gpu_region = tv.get("modelgpu.region", self.region)
         self.gke_min = to_int(tv.get("gke_min_node_count_per_zone", "1"), 1)
@@ -582,7 +586,7 @@ class Preflight:
                 f"gcloud services enable {' '.join(later)} --project {pid}",
             )
         else:
-            r.ok("APIs the deployment enables itself are already on (container, dns, parametermanager).")
+            r.ok("APIs the deployment enables itself are already on (container, dns, parametermanager, run).")
 
     # ------------------------------------------------------------ 4. Deployer service account
     def check_deployer(self) -> None:
@@ -665,13 +669,15 @@ class Preflight:
             r.ok(f"The deployer holds every permission the deployment needs ({len(PERMS)} checked).")
 
     # ------------------------------------------------------------ 6. Local tools
-    def tool(self, cmd: str, hint: str, *args: str) -> None:
+    def tool(self, cmd: str, hint: str, *args: str, required: bool = True) -> None:
         exe = shutil.which(cmd)
         if exe:
             v = first_line(run_quiet([exe, *args]))[:60]
             self.r.ok(f"{cmd} is installed" + (f" ({v})" if v else "") + ".")
-        else:
+        elif required:
             self.r.fail(f"{cmd} is not installed.", hint)
+        else:
+            self.r.warn(f"{cmd} is not installed.", hint)
 
     def check_tools(self) -> None:
         r = self.r
@@ -686,25 +692,31 @@ class Preflight:
         else:
             r.fail("terraform is not installed.", f"Install Terraform >= {TF_MIN_VERSION}: https://developer.hashicorp.com/terraform/install")
 
-        helm_hint = "Install Helm 4: https://helm.sh/docs/intro/install/"
-        self.tool("helm", helm_hint, "version", "--short")
-        helm = shutil.which("helm")
-        if helm:
-            m = re.match(r"v?(\d+)", run_quiet([helm, "version", "--template", "{{.Version}}"]).strip())
-            major = int(m.group(1)) if m else 0
-            if major >= 4:
-                r.ok(f"Helm major version is {major} (4 or newer required).")
-            else:
-                r.fail(f"Helm {major or 'unknown'} is too old: the deploy script uses Helm 4 flags.", helm_hint)
-        self.tool("kubectl", "Install kubectl: https://kubernetes.io/docs/tasks/tools/", "version", "--client")
-        self.tool("crane", "Install crane: https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md", "version")
-        self.tool("perl", "Install perl (ships with macOS and most Linux distributions).", "-e", 'print "$^V\\n"')
         self.tool("python3", "Install Python 3: https://www.python.org/downloads/", "--version")
+
+        # The image import and the chart install run as Cloud Run jobs in the
+        # project, so nothing below is needed to deploy.
+        helm = shutil.which("helm")
+        m = re.match(r"v?(\d+)", run_quiet([helm, "version", "--template", "{{.Version}}"]).strip()) if helm else None
+        if m and int(m.group(1)) >= 4:
+            r.ok(f"helm {m.group(1)} is installed (optional): the deploy script writes the base values files for chart overlays.")
+        else:
+            r.info("helm 4 or newer is optional: with it the deploy script writes the base values files for chart overlays.")
+        if not self.external_access:
+            r.info(
+                "kubectl is not needed: the GKE control plane answers only from inside the VPC. "
+                "gke_control_plane_external_access = true opens it to kubectl from your machine."
+            )
+            return
+        self.tool(
+            "kubectl", "gke_control_plane_external_access is true. Install kubectl to use it from your machine: https://kubernetes.io/docs/tasks/tools/",
+            "version", "--client", required=False,
+        )
         components = self.gc.run("components", "list", "--format=value(id,state.name)").out
         if re.search(r"^gke-gcloud-auth-plugin\s+Installed", components, re.M) or shutil.which("gke-gcloud-auth-plugin"):
             r.ok("gke-gcloud-auth-plugin is installed.")
         else:
-            r.fail("gke-gcloud-auth-plugin is not installed.", "kubectl needs it to reach the cluster:", "gcloud components install gke-gcloud-auth-plugin")
+            r.warn("gke-gcloud-auth-plugin is not installed.", "kubectl needs it to reach the cluster:", "gcloud components install gke-gcloud-auth-plugin")
 
     # ------------------------------------------------------------ 7. Onboarding with Fundamental
     def check_onboarding(self) -> None:
