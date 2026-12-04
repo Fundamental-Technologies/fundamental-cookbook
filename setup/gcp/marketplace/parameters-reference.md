@@ -32,7 +32,7 @@ A new VPC with these ranges. The GKE pod and service ranges are immutable after 
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `vpc_cidr` | string | `"10.0.0.0/16"` | CIDR block used for internal network policy defaults. |
-| `private_subnet_1_cidr` | string | `"10.0.0.0/22"` | CIDR for private subnet 1 (GKE nodes, the sealed CPU tiers and the deployer job). The default /22 leaves room for about 1,000 nodes. |
+| `private_subnet_1_cidr` | string | `"10.0.0.0/22"` | CIDR for private subnet 1 (GKE nodes, the sealed CPU tiers and the loader and deployer jobs). The default /22 leaves room for about 1,000 nodes. |
 | `modelgpu_subnet_cidr` | string | `"10.0.48.0/22"` | CIDR for the modelgpu subnet, created in the modelgpu tier's region. |
 | `attestation_psc_subnet_cidr` | string | `"10.0.32.0/28"` | CIDR for the `us-central1` attestation PSC subnet, created when the region is not `us-central1`. |
 | `gke_master_ipv4_cidr` | string | `"172.16.0.0/28"` | RFC 1918 CIDR for the GKE control plane. Must not overlap the VPC, pod or service ranges. |
@@ -50,7 +50,7 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 |---|---|---|---|
 | `existing_network` | object | `null` | `null` creates the network. Set the object below to use yours. |
 | `existing_network.network` | string | | The VPC, `projects/<project>/global/networks/<name>`. |
-| `existing_network.private_subnet` | string | | The private subnet in `region`, `projects/<project>/regions/<region>/subnetworks/<name>`. Carries the GKE nodes and the sealed CPU tiers; needs Private Google Access and secondary ranges for pods and services. |
+| `existing_network.private_subnet` | string | | The private subnet in `region`, `projects/<project>/regions/<region>/subnetworks/<name>`. Carries the GKE nodes, the sealed CPU tiers and the loader and deployer jobs; needs Private Google Access and secondary ranges for pods and services. |
 | `existing_network.pods_range_name` | string | `"pods"` | Name of the secondary range for GKE pods on the private subnet. |
 | `existing_network.services_range_name` | string | `"services"` | Name of the secondary range for GKE services on the private subnet. |
 | `existing_network.modelgpu_subnet` | string | `null` | Subnet for the GPU tier. Required when `modelgpu.region` is set; otherwise the GPU tier shares the private subnet. |
@@ -76,7 +76,7 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 
 ## Deploy Jobs
 
-Two Cloud Run jobs in your project, started by the deploy script. `<deployment_name>-loader` imports the release's images into your Artifact Registry. `<deployment_name>-deployer` installs and uninstalls the charts from an address in the node subnet. Both run as `deployer_service_account`.
+Two Cloud Run jobs in your project, started by the deploy script. `<deployment_name>-loader` imports the release's images into your Artifact Registry. `<deployment_name>-deployer` installs and uninstalls the charts over the control plane's private endpoint. Both run as `deployer_service_account`, each with an address in the node subnet, and send all of their traffic through the VPC.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|

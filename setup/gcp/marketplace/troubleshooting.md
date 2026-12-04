@@ -179,9 +179,9 @@ The full list is in [Required APIs](./deployment-guide.md#required-apis).
 
 **Symptom:** during `destroy.sh`, `terraform destroy` fails because the private subnet `is already being used by` an address named `serverless-ipv4-cloudrun-...`. The script then prints `waiting for Cloud Run to release its addresses in <subnet> (one to two hours), then destroying the rest`.
 
-**Cause:** the deployer job has an address in the private subnet. Cloud Run keeps that address reserved for one to two hours after the job is deleted, and the subnet cannot be deleted before then.
+**Cause:** the loader and deployer jobs each have an address in the private subnet. Cloud Run keeps those addresses reserved for one to two hours after the jobs are deleted, and the subnet cannot be deleted before then.
 
-**Fix:** none. Leave the script running. It runs `terraform destroy` again once the address is released and then finishes the uninstall. If you interrupted it, run the same command again.
+**Fix:** none. Leave the script running. It runs `terraform destroy` again once the addresses are released and then finishes the uninstall. If you interrupted it, run the same command again.
 
 ---
 

@@ -88,7 +88,7 @@ By default the deployment creates its own VPC. You do not need to prepare one.
 | Range | Default | Used for |
 |---|---|---|
 | `vpc_cidr` | `10.0.0.0/16` | Internal firewall rules |
-| `private_subnet_1_cidr` | `10.0.0.0/22` | GKE nodes, the sealed CPU tiers and the deployer job |
+| `private_subnet_1_cidr` | `10.0.0.0/22` | GKE nodes, the sealed CPU tiers and the loader and deployer jobs |
 | `gke_pods_cidr` | `10.0.128.0/17` | GKE pods (secondary range) |
 | `gke_services_cidr` | `10.0.16.0/20` | GKE services (secondary range) |
 | `modelgpu_subnet_cidr` | `10.0.48.0/22` | The GPU tier, in its own region when `modelgpu.region` is set |
@@ -97,7 +97,7 @@ By default the deployment creates its own VPC. You do not need to prepare one.
 
 Change these only if they overlap a network you plan to peer or connect from. You cannot change the GKE pod and service ranges after the cluster exists.
 
-The deployment has no internet egress and no public addresses. It reaches Google APIs over Private Google Access and Fundamental's services over Private Service Connect.
+The deployment has no internet egress and no public addresses. It reaches Google APIs over Private Google Access and Fundamental's services over Private Service Connect. The loader and deployer jobs send all of their traffic through this network, so the same holds for them.
 
 #### Existing VPC
 
@@ -137,7 +137,7 @@ Fundamental then grants your project read access to its release bucket, allows y
 
 ### Container images and models
 
-You do not host or pull any images yourself. A Cloud Run job in your project copies Fundamental's container images and charts from the release bucket into an Artifact Registry repository the deployment creates inside your project, without leaving Google's network, and the sealed tiers fetch their encrypted model artifacts over Private Service Connect. Nothing reaches the internet.
+You do not host or pull any images yourself. A Cloud Run job in your project copies Fundamental's container images and charts from the release bucket into an Artifact Registry repository the deployment creates inside your project, over Private Google Access, and the sealed tiers fetch their encrypted model artifacts over Private Service Connect. Nothing reaches the internet.
 
 ---
 
@@ -265,10 +265,10 @@ The script acts as `deployer_service_account` for everything it does and prints 
 1. It creates the Terraform state bucket `<project_id>-tfstate-fun` in your project on the first run and points Terraform at it. Every later run, from any machine, finds the deployment through this bucket.
 2. It prints a Terraform plan and asks `Apply this plan? [y/N]`. The plan lists every resource the run will create, change or destroy. Read it, then answer `y`. Answering `n` stops the run and leaves the plan file in `terraform/` for inspection. `--auto-approve` skips the prompt.
 3. It applies the plan: network, KMS keys, buckets, secrets, service accounts, the attestation endpoint, the sealed tiers, the Artifact Registry, the GKE cluster and two Cloud Run jobs, `<deployment_name>-loader` and `<deployment_name>-deployer`.
-4. It starts the loader job, which copies the release's container images from Fundamental's release bucket into your Artifact Registry, four at a time (`--import-jobs N` changes that), inside Google's network. The job skips images that are already present.
-5. It points the deployer job at the release's deployer image, which stage 4 imported (`--deployer-image REF` names another one), and starts it. The job has an address in the cluster's node subnet and reaches the control plane on its private endpoint. It installs the charts into the cluster in release order and waits for each.
+4. It starts the loader job, which copies the release's container images from Fundamental's release bucket into your Artifact Registry, four at a time (`--import-jobs N` changes that). The job skips images that are already present.
+5. It points the deployer job at the release's deployer image, which stage 4 imported (`--deployer-image REF` names another one), and starts it. The job reaches the control plane on its private endpoint, installs the charts into the cluster in release order and waits for each.
 
-Both jobs run in your project as `deployer_service_account`, and their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
+Both jobs run in your project as `deployer_service_account`. Each has an address in the cluster's node subnet and sends all of its traffic through the deployment network: Google APIs over Private Google Access, the control plane on its private endpoint. Their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
 
 > [!NOTE]
 > On a first install, the operators' admission webhooks are not serving yet when the deployer job applies their custom resources. The job reports the failed attempt, waits for the webhook and retries. This is expected and needs no action.
@@ -406,7 +406,7 @@ scripts/deploy/destroy.sh --tfvars terraform/my-deployment.tfvars
 
 The script asks you to type the project ID. It then removes the charts through the deployer job, then the infrastructure, then the load balancer resources that the cluster created for itself. `-y` skips the confirmation.
 
-The deployer job's connection into the VPC keeps a reserved address in the private subnet for one to two hours after the job is deleted. `terraform destroy` therefore fails on the subnet once, and the script waits for the address to be released before it destroys the rest. Leave it running.
+The jobs' addresses in the private subnet stay reserved for one to two hours after the jobs are deleted. `terraform destroy` therefore fails on the subnet once, and the script waits for the addresses to be released before it destroys the rest. Leave it running.
 
 > [!WARNING]
 > Never run `terraform destroy` on its own. With the charts still installed, it leaves behind load balancers, firewall rules, endpoint groups and DNS records that Terraform cannot see, and each of them blocks the next deletion. See [Troubleshooting](./troubleshooting.md#terraform-destroy-stops-on-resources-it-did-not-create).
