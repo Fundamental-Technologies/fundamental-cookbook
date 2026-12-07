@@ -75,7 +75,7 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 
 ## Deploy Jobs
 
-Two Cloud Run jobs in your project, started by the deploy script. `<deployment_name>-loader` imports the release's images into your Artifact Registry. `<deployment_name>-deployer` installs and uninstalls the charts over the control plane's private endpoint. Both run as `deployer_service_account`, each with an address in the node subnet, and send all of their traffic through the VPC.
+Two Cloud Run jobs in your project, started by the deploy script. `<deployment_name>-loader` imports the release's images into your Artifact Registry. `<deployment_name>-deployer` installs and uninstalls the charts over the control plane's private endpoint. Each runs as a service account of its own, which the deployment creates with only the roles its work needs, has an address in the node subnet, and sends all of its traffic through the VPC.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|

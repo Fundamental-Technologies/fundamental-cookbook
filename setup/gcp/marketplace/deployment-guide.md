@@ -19,11 +19,11 @@
 | Who | Needs | Why |
 |---|---|---|
 | The person doing the onboarding ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | Creates the deployer service account and grants it its role. |
-| The deployer service account ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | The deployment creates networks, a GKE cluster, KMS keys, secrets, service accounts and project-level IAM grants, sets project metadata and enables APIs. The two Cloud Run jobs that import the images and install the charts run as this account. A narrower role works when it holds every permission the [prerequisite check](preflight.py) tests. |
+| The deployer service account ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | The deployment creates networks, a GKE cluster, KMS keys, secrets, service accounts and project-level IAM grants, sets project metadata and enables APIs. The two Cloud Run jobs that import the images and install the charts do not run as this account: the deployment creates a narrower one for each. A narrower role works when it holds every permission the [prerequisite check](preflight.py) tests. |
 | The person running the deployment ([Step 5](#5-deploy-the-platform)) | Service Account Token Creator on the deployer service account | The deploy script acts as the deployer. No key file is created. |
 
 > [!NOTE]
-> The deploy script runs on your machine and acts as a service account you own. The image import and the chart install run inside your own project, as two Cloud Run jobs under the same account. Once onboarding is done, the service accounts of your project can read Fundamental's release bucket.
+> The deploy script runs on your machine and acts as a service account you own. The image import and the chart install run inside your own project, as two Cloud Run jobs, each under a service account of its own that holds only the roles its work needs. Once onboarding is done, the service accounts of your project can read Fundamental's release bucket.
 >
 >  The only access Fundamental gets is a custom role for its attestation broker service account with one permission, `compute.instances.getShieldedInstanceIdentity`. This allows Fundamental to attest the machine running the model.
 
@@ -157,7 +157,7 @@ echo "Project number: $(gcloud projects describe "$PROJECT_ID" --format='value(p
 echo "Region:         $REGION"
 ```
 
-Create the deployer service account the deployment runs as. It owns the project like an operator would, and the deployment's Cloud Run jobs run as it. You get only the right to act as it, and no key is created:
+Create the deployer service account the deployment runs as. It owns the project like an operator would. You get only the right to act as it, and no key is created:
 
 ```bash
 export DEPLOYER="fundamental-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -268,7 +268,7 @@ The script acts as `deployer_service_account` for everything it does and prints 
 4. It starts the loader job, which copies the release's container images from Fundamental's release bucket into your Artifact Registry, four at a time (`--import-jobs N` changes that). The job skips images that are already present.
 5. It points the deployer job at the release's deployer image, which stage 4 imported (`--deployer-image REF` names another one), and starts it. The job reaches the control plane on its private endpoint, installs the charts into the cluster in release order and waits for each.
 
-Both jobs run in your project as `deployer_service_account`. Each has an address in the cluster's node subnet and sends all of its traffic through the deployment network: Google APIs over Private Google Access, the control plane on its private endpoint. Their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
+Both jobs run in your project, each as a service account of its own that the deployment creates with only the roles its work needs: the loader job writes to your Artifact Registry; the deployer job reads it, administers GKE and manages the records of the deployment's private DNS zone. Each has an address in the cluster's node subnet and sends all of its traffic through the deployment network: Google APIs over Private Google Access, the control plane on its private endpoint. Their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
 
 > [!NOTE]
 > On a first install, the operators' admission webhooks are not serving yet when the deployer job applies their custom resources. The job reports the failed attempt, waits for the webhook and retries. This is expected and needs no action.
