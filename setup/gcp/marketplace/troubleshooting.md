@@ -10,7 +10,7 @@ The deploy script stops at the first failing stage and prints the error above it
 |---|---|
 | `terraform plan` / `terraform apply` | Terraform. The message names the resource and the Google Cloud API error. |
 | `importing bundle <version> images into ...` | The loader job, `<deployment_name>-loader`: `gcloud storage` or `crane`, copying images into your Artifact Registry. |
-| `installing bundle <version> charts` | The deployer job, `<deployment_name>-deployer`: Helm or the cluster. The job's log shows the failing release after `helm upgrade --install <release>`. With [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine), `kubectl get pods -A` shows what is not running. |
+| `installing bundle <version> charts` | The deployer job, `<deployment_name>-deployer`: Helm or the cluster. The job's log shows the failing release after `helm upgrade --install <release>`, then Helm's error, the pods of its namespace that are not ready and the namespace's last warnings. With [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine), `kubectl get pods -A` shows the current state. |
 
 Both jobs are Cloud Run jobs in your project, and their log streams to your terminal. When one fails, the script's last line names the job and ends with `failed; the full log: gcloud logging read ...`. Run the command it prints to read the whole log of that execution.
 
@@ -129,13 +129,13 @@ With a split layout the tier is `<deployment_name>-modelgpu-train` or `-predict`
 
 **Fix:** always uninstall with `scripts/deploy/destroy.sh --tfvars terraform/<name>.tfvars`. It removes the charts first, then the infrastructure, then what the cluster left behind. If you already ran `terraform destroy`, delete each orphan the error names by hand (`gcloud compute forwarding-rules delete`, `gcloud compute firewall-rules delete`, `gcloud compute network-endpoint-groups delete`, `gcloud dns record-sets delete`), then run `destroy.sh`.
 
-### "no endpoints available for service" during the first install
+### An operator's admission webhook is not serving during the first install
 
-**Symptom:** in the deployer job's log, a `helm upgrade --install` attempt fails with `Internal error occurred: failed calling webhook ...: no endpoints available for service "<name>"`, followed by `waiting for <name> to serve` and `attempt 2`.
+**Symptom:** in the deployer job's log, a `helm upgrade --install` attempt is followed by `an operator's admission webhook is not serving yet (<name>); expected on a first install, trying again once it serves`, then `waiting for <name> to serve` and `attempt 2`.
 
 **Cause:** on a first install the operators ship together with their custom resources, and the operators' admission webhooks are not serving yet when the resources are applied.
 
-**Fix:** none. The job waits for the webhook and retries up to four times. Only a fourth failed attempt is an error; then check the webhook's pods with `kubectl get pods -A`, which needs [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine).
+**Fix:** none. The job waits for the webhook and tries again, up to four attempts. Only the first refusal is expected: when a later attempt fails, the job prints Helm's error, which reads `no endpoints available for service "<name>"` while the webhook still does not serve, and the pods that are not ready. A fourth failed attempt ends the job; then check the webhook's pods with `kubectl get pods -A`, which needs [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine).
 
 ### A task is accepted but never completes
 

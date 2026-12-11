@@ -271,7 +271,7 @@ The script acts as `deployer_service_account` for everything it does and prints 
 Both jobs run in your project, each as a service account of its own that the deployment creates with only the roles its work needs: the loader job writes to your Artifact Registry; the deployer job reads it, administers GKE and manages the records of the deployment's private DNS zone. Each has an address in the cluster's node subnet and sends all of its traffic through the deployment network: Google APIs over Private Google Access, the control plane on its private endpoint. Their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
 
 > [!NOTE]
-> On a first install, the operators' admission webhooks are not serving yet when the deployer job applies their custom resources. The job reports the failed attempt, waits for the webhook and retries. This is expected and needs no action.
+> On a first install, the operators' admission webhooks are not serving yet when the deployer job applies their custom resources. The job logs `an operator's admission webhook is not serving yet`, waits for the webhook and tries again. This is expected and needs no action.
 
 
 The run is idempotent. If it stops, fix the cause and run the same command again. A rerun continues from the recorded state. It should take 60-90 minutes.
@@ -280,7 +280,7 @@ The run is idempotent. If it stops, fix the cause and run the same command again
 
 ### 6. Verify the deployment
 
-The script ends with `done: <deployment_name> in <project_id>, bundle <version>`. Just before that, the deployer job's log lists any pod that is not yet running, one `not ready:` line each. No such line means every pod is `Running` or `Completed`.
+The script ends with `done: <deployment_name> in <project_id>, bundle <version>`. Just before that, the deployer job's log ends with a summary: each release with its chart and status, and one `pods` line per namespace. A `pods` line reads `<namespace>: <ready>/<total> pods ready` and, after `not ready:`, names every pod that is neither `Completed` nor `Running` with all of its containers ready.
 
 Read the deployment outputs:
 

@@ -70,6 +70,11 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 | `gke_max_node_count_per_zone` | number | `64` | Maximum nodes per zone in the platform node pool (autoscaler ceiling; mutable in place). |
 | `gke_control_plane_external_access` | bool | `false` | Let the GKE control plane's DNS endpoint accept IAM-authenticated traffic from outside the VPC, for kubectl from your machine. The deploy script does not need it: its Cloud Run jobs reach the control plane from inside the VPC. `false` leaves the control plane with no path from outside. |
 | `gke_deletion_protection` | bool | `false` | Prevent accidental GKE cluster deletion. Off by default so an uninstall works without a prior apply; set `true` to guard a long-lived cluster. |
+| `gke_release_channel` | string | `"REGULAR"` | GKE release channel: `RAPID`, `REGULAR`, `STABLE` or `EXTENDED`. Every channel applies patches and advances the Kubernetes minor version. `EXTENDED` supports a minor for about two years. |
+| `gke_maintenance_window` | object | `{ days = ["SA", "SU"], start_hour_utc = 1, duration_hours = 8 }` | Weekly window in which GKE upgrades the control plane and the nodes: `days` from `MO` to `SU`, `start_hour_utc` from 0 to 23, `duration_hours` from 4 to 24, at least 12 hours per week in total. |
+| `gke_minor_version_pin` | object | `null` | Holds the current Kubernetes minor between two dates, `from` and `until`, each as `YYYY-MM-DD`. Patches still apply. The end date cannot pass the minor's end of support, and the minor advances once the pin expires. |
+
+The platform needs Kubernetes 1.36 or later. On an older cluster the deployer job stops before it installs the charts; `gke_release_channel` and `gke_minor_version_pin` decide when the cluster moves to a newer minor.
 
 ---
 
@@ -206,6 +211,10 @@ gke_node_disk_size_gb       = 100
 gke_min_node_count_per_zone = 1
 gke_max_node_count_per_zone = 64
 gke_deletion_protection     = false
+gke_release_channel         = "REGULAR"
+gke_maintenance_window      = { days = ["SA", "SU"], start_hour_utc = 1, duration_hours = 8 }
+# Holds the Kubernetes minor between two dates; patches still apply.
+# gke_minor_version_pin = { from = "2027-01-01", until = "2027-03-31" }
 # true lets kubectl from your machine reach the control plane through the
 # IAM-gated DNS endpoint; the deploy script works without it.
 gke_control_plane_external_access = false
