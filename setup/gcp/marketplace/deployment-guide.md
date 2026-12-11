@@ -13,16 +13,17 @@
   ```
 
 - Decide the region you will deploy into up front. You share it with Fundamental during onboarding ([Step 1](#1-onboarding-with-fundamental-one-time)). Choose whichever region fits your desired deployment pattern.
+- If a VPC Service Controls perimeter surrounds the project, it must allow the read of Fundamental's release bucket.
 - The accounts involved need the permissions below.
 
 | Who | Needs | Why |
 |---|---|---|
 | The person doing the onboarding ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | Creates the deployer service account and grants it its role. |
-| The deployer service account ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | The deployment creates networks, a GKE cluster, KMS keys, secrets, service accounts and project-level IAM grants, sets project metadata and enables APIs. A narrower role works when it holds every permission the [prerequisite check](preflight.py) tests. |
+| The deployer service account ([Step 1](#1-onboarding-with-fundamental-one-time)) | Owner (`roles/owner`) on the project | The deployment creates networks, a GKE cluster, KMS keys, secrets, service accounts and project-level IAM grants, sets project metadata and enables APIs. The two Cloud Run jobs that import the images and install the charts do not run as this account: the deployment creates a narrower one for each. A narrower role works when it holds every permission the [prerequisite check](preflight.py) tests. |
 | The person running the deployment ([Step 5](#5-deploy-the-platform)) | Service Account Token Creator on the deployer service account | The deploy script acts as the deployer. No key file is created. |
 
 > [!NOTE]
-> The deployment runs from your machine into your own project, as a service account you own. Once onboarding is done, the service accounts of your project can read Fundamental's release bucket. 
+> The deploy script runs on your machine and acts as a service account you own. The image import and the chart install run inside your own project, as two Cloud Run jobs, each under a service account of its own that holds only the roles its work needs. Once onboarding is done, the service accounts of your project can read Fundamental's release bucket.
 >
 >  The only access Fundamental gets is a custom role for its attestation broker service account with one permission, `compute.instances.getShieldedInstanceIdentity`. This allows Fundamental to attest the machine running the model.
 
@@ -37,7 +38,7 @@ gcloud services enable compute.googleapis.com cloudkms.googleapis.com secretmana
   --project <project-id>
 ```
 
-The deployment enables `container.googleapis.com`, `dns.googleapis.com` and `parametermanager.googleapis.com` itself on the first run. When you enable HTTPS on the customer edge ([DNS and TLS](#dns-and-tls)), also enable `certificatemanager.googleapis.com`.
+The deployment enables `container.googleapis.com`, `dns.googleapis.com`, `parametermanager.googleapis.com` and `run.googleapis.com` itself on the first run. When you enable HTTPS on the customer edge ([DNS and TLS](#dns-and-tls)), also enable `certificatemanager.googleapis.com`.
 
 #### Tools
 
@@ -45,14 +46,18 @@ The deploy script runs on your machine and needs:
 
 | Tool | Notes |
 |---|---|
-| `gcloud` | Signed in, with the deployment project set. Also install the component `gke-gcloud-auth-plugin` (`gcloud components install gke-gcloud-auth-plugin`). |
+| `gcloud` | Signed in, with the deployment project set. |
 | `terraform` | Version 1.9.0 or newer. |
-| `helm` | Version 4 or newer. |
-| `kubectl` | |
-| `crane` | Copies the container images into your Artifact Registry. |
-| `perl`, `python3` | Used by the script itself. |
+| `python3` | Used by the script itself. |
 
-You reach the GKE control plane through an IAM-gated DNS endpoint. You need no VPN, bastion host or path into the deployment network to deploy or operate the cluster.
+The script copies no image and installs no chart from your machine. Two Cloud Run jobs in your project do that, and the script starts and watches them. You need no VPN, bastion host or path into the deployment network to deploy.
+
+Two more tools are optional:
+
+| Tool | Needed for |
+|---|---|
+| `helm`, version 4 or newer | The base values files the script writes for [chart overlays](./update-guide.md#chart-settings-support-asks-for). |
+| `kubectl` and the gcloud component `gke-gcloud-auth-plugin` | [kubectl from your machine](#kubectl-from-your-machine). By default the GKE control plane answers only from inside the VPC. |
 
 #### Compute capacity
 
@@ -83,7 +88,7 @@ By default the deployment creates its own VPC. You do not need to prepare one.
 | Range | Default | Used for |
 |---|---|---|
 | `vpc_cidr` | `10.0.0.0/16` | Internal firewall rules |
-| `private_subnet_1_cidr` | `10.0.0.0/22` | GKE nodes and the sealed CPU tiers |
+| `private_subnet_1_cidr` | `10.0.0.0/22` | GKE nodes, the sealed CPU tiers and the loader and deployer jobs |
 | `gke_pods_cidr` | `10.0.128.0/17` | GKE pods (secondary range) |
 | `gke_services_cidr` | `10.0.16.0/20` | GKE services (secondary range) |
 | `modelgpu_subnet_cidr` | `10.0.48.0/22` | The GPU tier, in its own region when `modelgpu.region` is set |
@@ -92,7 +97,7 @@ By default the deployment creates its own VPC. You do not need to prepare one.
 
 Change these only if they overlap a network you plan to peer or connect from. You cannot change the GKE pod and service ranges after the cluster exists.
 
-The deployment has no internet egress and no public addresses. It reaches Google APIs over Private Google Access and Fundamental's services over Private Service Connect.
+The deployment has no internet egress and no public addresses. It reaches Google APIs over Private Google Access and Fundamental's services over Private Service Connect. The loader and deployer jobs send all of their traffic through this network, so the same holds for them.
 
 #### Existing VPC
 
@@ -108,7 +113,7 @@ To deploy into a network you already own, set `existing_network` instead ([Param
 
 Users and applications reach the platform through customer exposure (`customer_exposure_enabled`): the platform publishes the portal, API, sign-in and dashboards over Private Service Connect under a domain you own. You create a PSC endpoint in one of your VPCs and point your DNS at it ([Step 7](#7-connect-your-network)). Most deployments turn it on.
 
-Without customer exposure the platform has no entry point for users. Its services talk to each other over internal names inside the deployment VPC, and an administrator can reach them from a local machine over a port forward ([Step 7](#without-customer-exposure)). That is enough to verify an installation, not to serve users.
+Without customer exposure the platform has no entry point for users. Its services talk to each other over internal names inside the deployment VPC, and an administrator can reach them from a local machine over a port forward ([Step 7](#without-customer-exposure)), which needs [kubectl from your machine](#kubectl-from-your-machine). That is enough to verify an installation, not to serve users.
 
 With customer exposure on, have these ready:
 
@@ -132,7 +137,7 @@ Fundamental then grants your project read access to its release bucket, allows y
 
 ### Container images and models
 
-You do not host or pull any images yourself. The deploy script copies Fundamental's container images and charts into an Artifact Registry repository it creates inside your project, and the sealed tiers fetch their encrypted model artifacts over Private Service Connect. Nothing reaches the internet.
+You do not host or pull any images yourself. A Cloud Run job in your project copies Fundamental's container images and charts from the release bucket into an Artifact Registry repository the deployment creates inside your project, over Private Google Access, and the sealed tiers fetch their encrypted model artifacts over Private Service Connect. Nothing reaches the internet.
 
 ---
 
@@ -187,7 +192,6 @@ Install the [tools](#tools), sign in and set the project:
 gcloud auth login
 gcloud auth application-default login
 gcloud config set project "$PROJECT_ID"
-gcloud components install gke-gcloud-auth-plugin
 ```
 
 The second sign-in writes Application Default Credentials. Terraform reads those, not the `gcloud auth login` session, to act as the deployer service account. Without them the deploy script stops with `could not find default credentials`.
@@ -228,6 +232,7 @@ The example lists every other setting commented out, with its default. The ones 
 | `existing_network` | You deploy into a VPC you already own. |
 | `storage_location` | Your buckets and key ring should live somewhere other than the `US` multi-region. |
 | `retain_volumes` | Database and metrics disks should survive an uninstall. |
+| `gke_control_plane_external_access` | You want [kubectl from your machine](#kubectl-from-your-machine), for example for the port forward when customer exposure stays off. |
 
 The [Parameters Reference](./parameters-reference.md) has the full list. The file stays on your machine. It is not part of the package and holds nothing secret.
 
@@ -259,12 +264,14 @@ The script acts as `deployer_service_account` for everything it does and prints 
 
 1. It creates the Terraform state bucket `<project_id>-tfstate-fun` in your project on the first run and points Terraform at it. Every later run, from any machine, finds the deployment through this bucket.
 2. It prints a Terraform plan and asks `Apply this plan? [y/N]`. The plan lists every resource the run will create, change or destroy. Read it, then answer `y`. Answering `n` stops the run and leaves the plan file in `terraform/` for inspection. `--auto-approve` skips the prompt.
-3. It applies the plan: network, KMS keys, buckets, secrets, service accounts, the attestation endpoint, the sealed tiers, the Artifact Registry and the GKE cluster.
-4. It copies the release's container images into your Artifact Registry, four at a time (`--import-jobs N` changes that). It skips images that are already present.
-5. It installs the charts into the cluster in release order and waits for each.
+3. It applies the plan: network, KMS keys, buckets, secrets, service accounts, the attestation endpoint, the sealed tiers, the Artifact Registry, the GKE cluster and two Cloud Run jobs, `<deployment_name>-loader` and `<deployment_name>-deployer`.
+4. It starts the loader job, which copies the release's container images from Fundamental's release bucket into your Artifact Registry, four at a time (`--import-jobs N` changes that). The job skips images that are already present.
+5. It points the deployer job at the release's deployer image, which stage 4 imported (`--deployer-image REF` names another one), and starts it. The job reaches the control plane on its private endpoint, installs the charts into the cluster in release order and waits for each.
+
+Both jobs run in your project, each as a service account of its own that the deployment creates with only the roles its work needs: the loader job writes to your Artifact Registry; the deployer job reads it, administers GKE and manages the records of the deployment's private DNS zone. Each has an address in the cluster's node subnet and sends all of its traffic through the deployment network: Google APIs over Private Google Access, the control plane on its private endpoint. Their log streams to your terminal. When a job fails, the script prints the `gcloud logging read` command that shows its full log.
 
 > [!NOTE]
-> On a first install, the operators' admission webhooks are not serving yet when the script applies their custom resources. The script reports the failed attempt, waits for the webhook and retries. This is expected and needs no action.
+> On a first install, the operators' admission webhooks are not serving yet when the deployer job applies their custom resources. The job logs `an operator's admission webhook is not serving yet`, waits for the webhook and tries again. This is expected and needs no action.
 
 
 The run is idempotent. If it stops, fix the cause and run the same command again. A rerun continues from the recorded state. It should take 60-90 minutes.
@@ -273,14 +280,7 @@ The run is idempotent. If it stops, fix the cause and run the same command again
 
 ### 6. Verify the deployment
 
-The script ends with `done: <deployment_name> in <project_id>, bundle <version>` and lists any pod that is not yet running. It also registers the cluster in your kubeconfig as `gke_<project_id>_<region>_<deployment_name>-gke`:
-
-```bash
-export KUBE_CONTEXT="gke_${PROJECT_ID}_${REGION}_fundamental-gke"
-kubectl --context "$KUBE_CONTEXT" get pods -A
-```
-
-Every pod shows `Running` or `Completed` once the platform is up.
+The script ends with `done: <deployment_name> in <project_id>, bundle <version>`. Just before that, the deployer job's log ends with a summary: each release with its chart and status, and one `pods` line per namespace. A `pods` line reads `<namespace>: <ready>/<total> pods ready` and, after `not ready:`, names every pod that is neither `Completed` nor `Running` with all of its containers ready.
 
 Read the deployment outputs:
 
@@ -294,7 +294,23 @@ terraform -chdir=terraform output
 | `customer_exposure` | Whether the edge is on, whether it serves TLS, and your hostnames per app |
 | `edge_psc_service_attachment_self_link` | Target for your PSC endpoint ([Step 7](#7-connect-your-network)); `null` while exposure is off |
 | `gke_cluster_name`, `image_registry_url` | The cluster and the registry the images went into |
+| `loader_job_name`, `deployer_job_name` | The Cloud Run jobs that import the images and install the charts |
 | `trained_models_bucket_name`, `ephemeral_data_bucket_name` | Your buckets for trained models and uploaded data |
+
+#### kubectl from your machine
+
+The deployment needs no kubectl from your machine, and by default the GKE control plane answers only from inside the VPC. To reach it with kubectl, set `gke_control_plane_external_access = true` in your tfvars file and run the deploy script again. The control plane then accepts IAM-authenticated requests on its DNS endpoint:
+
+```bash
+gcloud components install gke-gcloud-auth-plugin
+gcloud container clusters get-credentials fundamental-gke \
+  --region "$REGION" --project "$PROJECT_ID" --dns-endpoint
+
+export KUBE_CONTEXT="gke_${PROJECT_ID}_${REGION}_fundamental-gke"
+kubectl --context "$KUBE_CONTEXT" get pods -A
+```
+
+The cluster is named `<deployment_name>-gke`, `fundamental-gke` with the default name. Every pod shows `Running` or `Completed` once the platform is up.
 
 ---
 
@@ -338,7 +354,7 @@ If you use a Cloud DNS private zone for `<your-domain>`, attach it to the consum
 
 #### Without customer exposure
 
-The platform has no entry point for users. To verify the installation or administer it from your machine, forward the platform's ingress to your machine and let the internal names resolve to it. The names are in the `internal_hostnames` output and all point at one ingress, so one forward covers the portal, the API, sign-in and the dashboards.
+The platform has no entry point for users. To verify the installation or administer it from your machine, forward the platform's ingress to your machine and let the internal names resolve to it. The forward needs [kubectl from your machine](#kubectl-from-your-machine): set `gke_control_plane_external_access = true`, run the deploy script and fetch the cluster credentials first. The names are in the `internal_hostnames` output and all point at one ingress, so one forward covers the portal, the API, sign-in and the dashboards.
 
 ```bash
 terraform -chdir=terraform output -json internal_hostnames
@@ -388,7 +404,9 @@ If a run fails or you cannot reach the platform, see the [Troubleshooting guide]
 scripts/deploy/destroy.sh --tfvars terraform/my-deployment.tfvars
 ```
 
-The script asks you to type the project ID. It then removes the charts, then the infrastructure, then the load balancer resources that the cluster created for itself. `-y` skips the confirmation.
+The script asks you to type the project ID. It then removes the charts through the deployer job, then the infrastructure, then the load balancer resources that the cluster created for itself. `-y` skips the confirmation.
+
+The jobs' addresses in the private subnet stay reserved for one to two hours after the jobs are deleted. `terraform destroy` therefore fails on the subnet once, and the script waits for the addresses to be released before it destroys the rest. Leave it running.
 
 > [!WARNING]
 > Never run `terraform destroy` on its own. With the charts still installed, it leaves behind load balancers, firewall rules, endpoint groups and DNS records that Terraform cannot see, and each of them blocks the next deletion. See [Troubleshooting](./troubleshooting.md#terraform-destroy-stops-on-resources-it-did-not-create).

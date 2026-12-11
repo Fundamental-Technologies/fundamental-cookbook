@@ -9,7 +9,7 @@ Every variable you can set in `terraform/<name>.tfvars` when deploying the **Fun
 | Variable | Type | Description |
 |---|---|---|
 | `project_id` | string | Project where resources are deployed. |
-| `deployer_service_account` | string | Service account in the project the deployment runs as, `fundamental-deployer@<project_id>.iam.gserviceaccount.com` by convention. Fundamental's release grant covers the project's service accounts only, so the deploy script and the Terraform providers act as this account. Required, and it must be an account of `project_id`: Terraform rejects a plan without it and the deploy script stops before `terraform init`. |
+| `deployer_service_account` | string | Service account in the project the deployment runs as, `fundamental-deployer@<project_id>.iam.gserviceaccount.com` by convention. Fundamental's release grant covers the project's service accounts only, so the deploy script and the Terraform providers act as this account, and the loader and deployer jobs run as it. Required, and it must be an account of `project_id`: Terraform rejects a plan without it and the deploy script stops before `terraform init`. |
 | `bundle_version` | string | The release bundle this deployment runs, as a plain `X.Y.Z`. Published versions are immutable. Change it and run the deploy script again to upgrade. |
 | `hardened_image` | string | Producer hardened GCE image for the sealed tiers, `projects/fundamental-public/global/images/fun-gce-<profile>-<version>`. Fundamental names the image for the release. |
 
@@ -32,13 +32,13 @@ A new VPC with these ranges. The GKE pod and service ranges are immutable after 
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `vpc_cidr` | string | `"10.0.0.0/16"` | CIDR block used for internal network policy defaults. |
-| `private_subnet_1_cidr` | string | `"10.0.0.0/22"` | CIDR for private subnet 1 (GKE nodes and the sealed CPU tiers). The default /22 leaves room for about 1,000 nodes. |
+| `private_subnet_1_cidr` | string | `"10.0.0.0/22"` | CIDR for private subnet 1 (GKE nodes, the sealed CPU tiers and the loader and deployer jobs). The default /22 leaves room for about 1,000 nodes. |
 | `modelgpu_subnet_cidr` | string | `"10.0.48.0/22"` | CIDR for the modelgpu subnet, created in the modelgpu tier's region. |
 | `attestation_psc_subnet_cidr` | string | `"10.0.32.0/28"` | CIDR for the `us-central1` attestation PSC subnet, created when the region is not `us-central1`. |
 | `gke_master_ipv4_cidr` | string | `"172.16.0.0/28"` | RFC 1918 CIDR for the GKE control plane. Must not overlap the VPC, pod or service ranges. |
 | `gke_pods_cidr` | string | `"10.0.128.0/17"` | Secondary range on private subnet 1 for GKE pod IPs. Immutable after cluster creation. The default /17 pairs with 128 pods per node for about 128 nodes. |
 | `gke_services_cidr` | string | `"10.0.16.0/20"` | Secondary range on private subnet 1 for GKE ClusterIP services. Immutable after cluster creation. |
-| `gke_master_authorized_cidrs` | map(string) | `{ private-rfc1918 = "10.0.0.0/8" }` | CIDRs allowed to reach the GKE control plane's private endpoint (map key = display name). The deploy script uses the DNS endpoint and is not affected. |
+| `gke_master_authorized_cidrs` | map(string) | `{ private-rfc1918 = "10.0.0.0/8" }` | CIDRs allowed to reach the GKE control plane's private endpoint (map key = display name). GKE admits the cluster's own node subnet whatever this lists, so the deployer job, which runs there, needs no entry. |
 
 ---
 
@@ -50,7 +50,7 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 |---|---|---|---|
 | `existing_network` | object | `null` | `null` creates the network. Set the object below to use yours. |
 | `existing_network.network` | string | | The VPC, `projects/<project>/global/networks/<name>`. |
-| `existing_network.private_subnet` | string | | The private subnet in `region`, `projects/<project>/regions/<region>/subnetworks/<name>`. Carries the GKE nodes and the sealed CPU tiers; needs Private Google Access and secondary ranges for pods and services. |
+| `existing_network.private_subnet` | string | | The private subnet in `region`, `projects/<project>/regions/<region>/subnetworks/<name>`. Carries the GKE nodes, the sealed CPU tiers and the loader and deployer jobs; needs Private Google Access and secondary ranges for pods and services. |
 | `existing_network.pods_range_name` | string | `"pods"` | Name of the secondary range for GKE pods on the private subnet. |
 | `existing_network.services_range_name` | string | `"services"` | Name of the secondary range for GKE services on the private subnet. |
 | `existing_network.modelgpu_subnet` | string | `null` | Subnet for the GPU tier. Required when `modelgpu.region` is set; otherwise the GPU tier shares the private subnet. |
@@ -68,8 +68,23 @@ Deploy into a VPC you already own instead of creating one. All values are self-l
 | `gke_node_disk_size_gb` | number | `100` | Boot disk size (GB) for GKE platform nodes. |
 | `gke_min_node_count_per_zone` | number | `1` | Minimum nodes per zone in the platform node pool; also its start size per zone. Keep it at least 1 with customer exposure: the edge needs a node in every zone. |
 | `gke_max_node_count_per_zone` | number | `64` | Maximum nodes per zone in the platform node pool (autoscaler ceiling; mutable in place). |
-| `gke_public_control_plane` | bool | `false` | Expose the GKE control plane on a public endpoint. Dev and test only; production keeps the private endpoint. |
+| `gke_control_plane_external_access` | bool | `false` | Let the GKE control plane's DNS endpoint accept IAM-authenticated traffic from outside the VPC, for kubectl from your machine. The deploy script does not need it: its Cloud Run jobs reach the control plane from inside the VPC. `false` leaves the control plane with no path from outside. |
 | `gke_deletion_protection` | bool | `false` | Prevent accidental GKE cluster deletion. Off by default so an uninstall works without a prior apply; set `true` to guard a long-lived cluster. |
+| `gke_release_channel` | string | `"REGULAR"` | GKE release channel: `RAPID`, `REGULAR`, `STABLE` or `EXTENDED`. Every channel applies patches and advances the Kubernetes minor version. `EXTENDED` supports a minor for about two years. |
+| `gke_maintenance_window` | object | `{ days = ["SA", "SU"], start_hour_utc = 1, duration_hours = 8 }` | Weekly window in which GKE upgrades the control plane and the nodes: `days` from `MO` to `SU`, `start_hour_utc` from 0 to 23, `duration_hours` from 4 to 24, at least 12 hours per week in total. |
+| `gke_minor_version_pin` | object | `null` | Holds the current Kubernetes minor between two dates, `from` and `until`, each as `YYYY-MM-DD`. Patches still apply. The end date cannot pass the minor's end of support, and the minor advances once the pin expires. |
+
+The platform needs Kubernetes 1.36 or later. On an older cluster the deployer job stops before it installs the charts; `gke_release_channel` and `gke_minor_version_pin` decide when the cluster moves to a newer minor.
+
+---
+
+## Deploy Jobs
+
+Two Cloud Run jobs in your project, started by the deploy script. `<deployment_name>-loader` imports the release's images into your Artifact Registry. `<deployment_name>-deployer` installs and uninstalls the charts over the control plane's private endpoint. Each runs as a service account of its own, which the deployment creates with only the roles its work needs, has an address in the node subnet, and sends all of its traffic through the VPC.
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `loader_image` | string | `"gcr.io/google.com/cloudsdktool/google-cloud-cli:589.0.0-alpine"` | Public gcloud image the loader job runs, pinned to a version. The deployer job starts on it as well until the deploy script points it at the release's deployer image. |
 
 ---
 
@@ -150,7 +165,7 @@ These point at Fundamental's side and are set for you. Do not change them unless
 
 ## `terraform/<name>.tfvars` template
 
-Start from [`example.tfvars`](./example.tfvars). It holds only the three required values:
+Start from [`example.tfvars`](./example.tfvars). It holds the four required values:
 
 ```bash
 cp example.tfvars terraform/my-deployment.tfvars
@@ -160,9 +175,10 @@ The longer version below shows every variable with its default. Delete the lines
 
 ```hcl
 # ----------------------------------------------------------------- required --
-project_id     = "my-project-123456"
-bundle_version = "1.0.2"
-hardened_image = "projects/fundamental-public/global/images/fun-gce-secure-0-1-0"
+project_id               = "my-project-123456"
+deployer_service_account = "fundamental-deployer@my-project-123456.iam.gserviceaccount.com"
+bundle_version           = "1.0.2"
+hardened_image           = "projects/fundamental-public/global/images/fun-gce-secure-0-1-0"
 
 # ------------------------------------------------------------------- region --
 region          = "us-west1"
@@ -194,8 +210,14 @@ gke_node_machine_types      = ["n2-standard-16"]
 gke_node_disk_size_gb       = 100
 gke_min_node_count_per_zone = 1
 gke_max_node_count_per_zone = 64
-gke_public_control_plane    = false
 gke_deletion_protection     = false
+gke_release_channel         = "REGULAR"
+gke_maintenance_window      = { days = ["SA", "SU"], start_hour_utc = 1, duration_hours = 8 }
+# Holds the Kubernetes minor between two dates; patches still apply.
+# gke_minor_version_pin = { from = "2027-01-01", until = "2027-03-31" }
+# true lets kubectl from your machine reach the control plane through the
+# IAM-gated DNS endpoint; the deploy script works without it.
+gke_control_plane_external_access = false
 
 # ------------------------------------------------------------- sealed tiers --
 modelcpu = {

@@ -9,8 +9,10 @@ The deploy script stops at the first failing stage and prints the error above it
 | Stage | Where the error comes from |
 |---|---|
 | `terraform plan` / `terraform apply` | Terraform. The message names the resource and the Google Cloud API error. |
-| `importing images into ...` | `gcloud storage` or `crane`, copying images into your Artifact Registry. |
-| `helm upgrade --install <release>` | Helm or the cluster. `kubectl --context gke_<project_id>_<region>_<deployment_name>-gke get pods -A` shows what is not running. |
+| `importing bundle <version> images into ...` | The loader job, `<deployment_name>-loader`: `gcloud storage` or `crane`, copying images into your Artifact Registry. |
+| `installing bundle <version> charts` | The deployer job, `<deployment_name>-deployer`: Helm or the cluster. The job's log shows the failing release after `helm upgrade --install <release>`, then Helm's error, the pods of its namespace that are not ready and the namespace's last warnings. With [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine), `kubectl get pods -A` shows the current state. |
+
+Both jobs are Cloud Run jobs in your project, and their log streams to your terminal. When one fails, the script's last line names the job and ends with `failed; the full log: gcloud logging read ...`. Run the command it prints to read the whole log of that execution.
 
 The run is idempotent: fix the cause and run the same command again.
 
@@ -127,13 +129,13 @@ With a split layout the tier is `<deployment_name>-modelgpu-train` or `-predict`
 
 **Fix:** always uninstall with `scripts/deploy/destroy.sh --tfvars terraform/<name>.tfvars`. It removes the charts first, then the infrastructure, then what the cluster left behind. If you already ran `terraform destroy`, delete each orphan the error names by hand (`gcloud compute forwarding-rules delete`, `gcloud compute firewall-rules delete`, `gcloud compute network-endpoint-groups delete`, `gcloud dns record-sets delete`), then run `destroy.sh`.
 
-### "no endpoints available for service" during the first install
+### An operator's admission webhook is not serving during the first install
 
-**Symptom:** a `helm upgrade --install` attempt fails with `Internal error occurred: failed calling webhook ...: no endpoints available for service "<name>"`, and the script prints `waiting for <name> to serve` and `attempt 2`.
+**Symptom:** in the deployer job's log, a `helm upgrade --install` attempt is followed by `an operator's admission webhook is not serving yet (<name>); expected on a first install, trying again once it serves`, then `waiting for <name> to serve` and `attempt 2`.
 
 **Cause:** on a first install the operators ship together with their custom resources, and the operators' admission webhooks are not serving yet when the resources are applied.
 
-**Fix:** none. The script waits for the webhook and retries up to four times. Only a fourth failed attempt is an error; then check the webhook's pods with `kubectl get pods -A`.
+**Fix:** none. The job waits for the webhook and tries again, up to four attempts. Only the first refusal is expected: when a later attempt fails, the job prints Helm's error, which reads `no endpoints available for service "<name>"` while the webhook still does not serve, and the pods that are not ready. A fourth failed attempt ends the job; then check the webhook's pods with `kubectl get pods -A`, which needs [kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine).
 
 ### A task is accepted but never completes
 
@@ -167,11 +169,19 @@ The full list is in [Required APIs](./deployment-guide.md#required-apis).
 
 ### kubectl cannot reach the cluster API
 
-**Symptom:** the script stops after `GKE credentials` with `kubectl cannot reach the cluster API`, or `kubectl` reports `gke-gcloud-auth-plugin: command not found`.
+**Symptom:** `kubectl` on your machine cannot reach the cluster API, or reports `gke-gcloud-auth-plugin: command not found`.
 
-**Cause:** the cluster is reached through its DNS endpoint, which needs the `gke-gcloud-auth-plugin` component and the `container.clusters.get` permission for your account.
+**Cause:** by default the GKE control plane answers only from inside the VPC. The deployment itself does not need kubectl on your machine: the deployer job reaches the control plane from the node subnet. From outside, the cluster is reached through its DNS endpoint, which needs `gke_control_plane_external_access = true`, the `gke-gcloud-auth-plugin` component and the `container.clusters.get` permission for your account.
 
-**Fix:** `gcloud components install gke-gcloud-auth-plugin`, and confirm your account holds `roles/owner` (or `roles/container.admin`) on the project.
+**Fix:** set `gke_control_plane_external_access = true` in your tfvars file and run the deploy script. Then `gcloud components install gke-gcloud-auth-plugin`, fetch the credentials with `--dns-endpoint` ([kubectl from your machine](./deployment-guide.md#kubectl-from-your-machine)), and confirm your account holds `roles/owner` (or `roles/container.admin`) on the project.
+
+### The uninstall fails on the subnet and then waits
+
+**Symptom:** during `destroy.sh`, `terraform destroy` fails because the private subnet `is already being used by` an address named `serverless-ipv4-cloudrun-...`. The script then prints `waiting for Cloud Run to release its addresses in <subnet> (one to two hours), then destroying the rest`.
+
+**Cause:** the loader and deployer jobs each have an address in the private subnet. Cloud Run keeps those addresses reserved for one to two hours after the jobs are deleted, and the subnet cannot be deleted before then.
+
+**Fix:** none. Leave the script running. It runs `terraform destroy` again once the addresses are released and then finishes the uninstall. If you interrupted it, run the same command again.
 
 ---
 
