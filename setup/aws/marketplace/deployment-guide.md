@@ -202,6 +202,8 @@ The platform exposes four hostnames under your base domain. All of them resolve 
 | `fundamental-keycloak.<BaseDomain>` | Sign-in (OIDC) |
 | `fundamental-grafana.<BaseDomain>` | Monitoring dashboards |
 
+The first label, `fundamental`, can be overridden with the advanced parameter `HostPrefix`. Leave it empty, and consult Fundamental before changing it: it changes every hostname, so your certificate and DNS records must cover the new names.
+
 #### A. Request the certificate
 
 In **ACM**, in the deployment region, request a public certificate for `*.<BaseDomain>` (or import one). Validate it with the DNS record ACM gives you, then copy the certificate ARN into `CustomCertificateArn`. Stack creation fails at validation if this parameter is missing.
