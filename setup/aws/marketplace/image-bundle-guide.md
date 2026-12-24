@@ -2,18 +2,31 @@
 
 > **Optional path:** By default, the platform loads all images into your own ECR at deploy time. Use this guide only when your security process requires scanning or loading images yourself before deployment. After loading the images, deploy with `SkipImageImport=true`.
 
-These are the same bundles the importer Lambda uses. A release ships two bundles, infra and app; load both.
+These are the same images the importer Lambda loads. A release has two image lists, infra and app; load both.
+
+## How a release is stored
+
+Each release is a folder in Fundamental's bundle bucket for your deployment region, `fundamental-ec2-marketplace-bundles-<REGION>`, which your account can read:
+
+| Object | What it is |
+|--------|------------|
+| `<release>/infra-images.json` | The infra images: CRDs, infrastructure, the Helm deployer and third-party images |
+| `<release>/app-images.json` | The application images |
+| `<release>/restore-bundle.sh` | The loader script |
+| `blobs/sha256-<digest>.tar` | One archive per image, shared by every release that uses it |
+
+Each entry of an `*-images.json` file gives the image path and tag (`ref`), its digest, and the archive that holds it (`blob`). An archive unpacks to a standard OCI layout in an `oci/` folder.
 
 ## Prerequisites
 
-- AWS CLI installed and configured for your account
-- `crane` installed (see Step 1)
-- IAM permissions to create ECR repositories and push images (`ecr:CreateRepository`, `ecr:GetAuthorizationToken`, and the layer/put-image actions)
-- The offline bundle S3 links provided by Fundamental. A release ships an **infra** bundle and an **app** bundle, each as its own tarball (a pre-signed URL or an `s3://` path per bundle)
+- AWS CLI installed and configured for your account, in the deployment region
+- `crane` (see Step 1) and `python3`
+- IAM permissions to read the bundle bucket, create ECR repositories and push images (`ecr:CreateRepository`, `ecr:SetRepositoryPolicy`, `ecr:DescribeImages`, `ecr:GetAuthorizationToken`, and the layer/put-image actions)
+- The release to load, for example `4.0.0`
 
 ## Step 1: Install crane
 
-`crane` copies OCI images and artifacts between registries and local layouts without a Docker daemon. It is the same tool the loader script uses.
+`crane` copies OCI images between registries and local layouts without a Docker daemon. The loader script uses it.
 
 **macOS:**
 
@@ -30,15 +43,7 @@ curl -fsSL -o crane.tar.gz \
 sudo tar -xzf crane.tar.gz -C /usr/local/bin crane
 ```
 
-**Windows (PowerShell):**
-
-```powershell
-$VERSION = "v0.20.2"
-Invoke-WebRequest -Uri "https://github.com/google/go-containerregistry/releases/download/$VERSION/go-containerregistry_Windows_x86_64.tar.gz" -OutFile crane.tar.gz
-tar -xzf crane.tar.gz crane.exe
-```
-
-`tar` ships with Windows 10/11. Move `crane.exe` onto your `PATH` (or run it from the current directory). If you prefer a package manager, `scoop install crane` or `choco install crane` also work.
+**Windows:** run the loader from WSL or a Linux host; it is a bash script.
 
 Verify:
 
@@ -46,55 +51,55 @@ Verify:
 crane version
 ```
 
-## Step 2: Download and extract the bundles
-
-A release ships **two** bundles, each under its own version prefix: the **infra** bundle (`fundamental-infra-<infra-version>.tar.gz`) and the **app** bundle (`fundamental-app-<app-version>.tar.gz`). For this release the versions are **infra `2.0.0`** and **app `1.7.0`**. Fundamental provides a pre-signed URL or an `s3://` path for each. Extract each into its own directory so they do not collide (both unpack to a `bundle/` folder).
+## Step 2: Download the loader and the image lists
 
 ```bash
-# Infra bundle (FunInfraBundleVersion):
-aws s3 cp s3://fundamental-ec2-marketplace-bundles/2.0.0/fundamental-infra-2.0.0.tar.gz .
-mkdir -p infra && tar -xzf fundamental-infra-2.0.0.tar.gz -C infra
+export RELEASE=4.0.0
+export REGION=<REGION>          # e.g. us-west-1
+export BUNDLE_BUCKET=fundamental-ec2-marketplace-bundles-${REGION}
 
-# App bundle (FunAppBundleVersion):
-aws s3 cp s3://fundamental-ec2-marketplace-bundles/1.7.0/fundamental-app-1.7.0.tar.gz .
-mkdir -p app && tar -xzf fundamental-app-1.7.0.tar.gz -C app
+mkdir -p release-${RELEASE} && cd release-${RELEASE}
+aws s3 cp s3://${BUNDLE_BUCKET}/${RELEASE}/restore-bundle.sh .
+aws s3 cp s3://${BUNDLE_BUCKET}/${RELEASE}/infra-images.json .
+aws s3 cp s3://${BUNDLE_BUCKET}/${RELEASE}/app-images.json .
+chmod +x restore-bundle.sh
 ```
-
-> Replace the versions with the values Fundamental provides for your release (and swap the `aws s3 cp` for `curl -L -o <file> "<PRE_SIGNED_URL>"` if you were given pre-signed URLs).
-
-Each archive extracts to a `bundle/` directory (here `infra/bundle/` and `app/bundle/`) containing `INDEX.txt`, an `images/` directory (one OCI layout per image), and `restore-bundle.sh`.
 
 ## Step 3: (Optional) Scan the images
 
-Each image is a standard OCI layout under `<bundle>/images/<name>/`, so you can scan it locally before anything is pushed. Scan both bundles. For example, with Trivy:
+Download each image archive and scan its OCI layout before anything is pushed. For example, with Trivy:
 
 ```bash
-for d in infra/bundle/images/*/ app/bundle/images/*/; do
-  trivy image --input "$d" || true
+for list in infra-images.json app-images.json; do
+  python3 -c "import json,sys; [print(i['ref'], i['blob']) for i in json.load(open(sys.argv[1]))['images']]" "$list" |
+  while read -r ref blob; do
+    dir="images/$(echo "$ref" | tr '/:' '__')"
+    mkdir -p "$dir"
+    aws s3 cp --only-show-errors "s3://${BUNDLE_BUCKET}/${blob}" "$dir/image.tar"
+    tar -xf "$dir/image.tar" -C "$dir" && rm "$dir/image.tar"
+    trivy image --input "$dir/oci" || true
+  done
 done
 ```
 
-Use whichever scanner your organization standardizes on (Trivy, Grype, Amazon Inspector after push, etc.). Proceed only once the images meet your policy.
+Use whichever scanner your organization standardizes on (Trivy, Grype, Amazon Inspector after push, etc.). Proceed only once the images meet your policy. Together the two lists hold several GiB of images.
 
 ## Step 4: Load the images into your ECR
 
-Each bundle ships `restore-bundle.sh`, which logs `crane` in to your ECR, creates each repository, and pushes every image preserving its path and tag. Run it for **both** bundles into the **same** registry. Pass the **full registry URI including the `/fundamental` prefix** - this is exactly the value you will give CloudFormation as `ImageRegistryUri`.
+`restore-bundle.sh` logs `crane` in to your ECR, creates each repository, and pushes every image of a list, keeping its path and tag. An image already in your registry with the same digest is skipped, so you can run it again after an interruption. Run it for **both** lists into the **same** registry. Pass the **full registry URI including the `/fundamental` prefix**: this is the value you give CloudFormation as `ImageRegistryUri`.
 
 ```bash
 export ACCOUNT_ID=<ACCOUNT_ID>
-export REGION=<REGION>          # e.g. us-west-1
 export REGISTRY_URI=${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/fundamental
 
-# Infra bundle:
-( cd infra/bundle && ./restore-bundle.sh --registry-uri ${REGISTRY_URI} --region ${REGION} )
+./restore-bundle.sh --images-json s3://${BUNDLE_BUCKET}/${RELEASE}/infra-images.json \
+  --registry-uri ${REGISTRY_URI} --region ${REGION}
 
-# App bundle:
-( cd app/bundle && ./restore-bundle.sh --registry-uri ${REGISTRY_URI} --region ${REGION} )
+./restore-bundle.sh --images-json s3://${BUNDLE_BUCKET}/${RELEASE}/app-images.json \
+  --registry-uri ${REGISTRY_URI} --region ${REGION}
 ```
 
-Each image is pushed to `<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/fundamental/<path>:<tag>`. When it finishes, the script prints the exact `ImageRegistryUri` and `SkipImageImport` values to set.
-
-> Together the two bundles contain the full platform image and chart set; ~4.5 GiB compressed.
+The loader reads each image from the bundle bucket, so what it pushes is exactly what you scanned in Step 3. Each image lands at `<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/fundamental/<path>:<tag>`. When it finishes, the script prints the `ImageRegistryUri` and `SkipImageImport` values to set.
 
 ## Step 5: Verify the images were pushed
 
@@ -103,14 +108,9 @@ aws ecr describe-repositories \
   --region $REGION \
   --query 'repositories[?starts_with(repositoryName, `fundamental/`)].repositoryName' \
   --output table
-
-aws ecr list-images \
-  --repository-name fundamental/dockerhub/temporalio/server \
-  --region $REGION \
-  --output table
 ```
 
-You should see the full set of `fundamental/*` repositories, each with at least one tag.
+You should see one `fundamental/*` repository for each `ref` in the two image lists, each with its tag.
 
 ## Step 6: Deploy with the importer skipped
 
@@ -118,11 +118,12 @@ When you launch (or upgrade) the CloudFormation stack, set:
 
 | Parameter | Value |
 |-----------|-------|
+| `ReleaseVersion` | The release you loaded, e.g. `4.0.0` |
 | `SkipImageImport` | `true` |
 | `ImageRegistryUri` | `<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/fundamental` |
 
 For example, `ImageRegistryUri = 123456789012.dkr.ecr.us-west-1.amazonaws.com/fundamental`.
 
-Every image reference in the template is built as `${ImageRegistryUri}/<path>:<tag>`, so `${ImageRegistryUri}/dockerhub/temporalio/server:1.31.0` resolves to exactly where `restore-bundle.sh` placed it. With `SkipImageImport=true`, the stack does not run the importer Lambda and goes straight to deploying from your pre-loaded registry.
+Every image reference is built as `${ImageRegistryUri}/<path>:<tag>`, so each one resolves to exactly where `restore-bundle.sh` placed it. With `SkipImageImport=true`, the stack does not run the importer Lambda and deploys from your pre-loaded registry.
 
-> **On upgrade:** repeat Steps 2-5 with the new bundle(s) Fundamental provides (bump only the bundle that changed - infra and app version independently), then update the stack. See the [Upgrade Guide](./update-guide.md).
+> **On upgrade:** repeat Steps 2-5 with the new release, then update the stack with the new `ReleaseVersion`. Images the two releases share are skipped. See the [Upgrade Guide](./update-guide.md).

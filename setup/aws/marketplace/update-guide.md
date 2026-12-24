@@ -1,6 +1,6 @@
 # Upgrade Guide
 
-## Upgrading a Fundamental Platform Deployment (v2.0.0+)
+## Upgrading a Fundamental Platform Deployment (4.x)
 
 This guide covers how to upgrade a Fundamental Platform deployment that was deployed via AWS Marketplace and CloudFormation.
 
@@ -8,41 +8,84 @@ Upgrades are applied **in place** as a CloudFormation **stack update** on your r
 
 ---
 
+## Versions
+
+- **Release** (`ReleaseVersion`, for example `4.0.0`): the charts, container images and model versions the platform runs. A release is published once and never changes; a fix ships as a new release.
+- **Template**: the CloudFormation template that creates the AWS infrastructure. Templates are versioned on their own. You get the current template URL from the Marketplace **Launch CloudFormation** page.
+
+Most upgrades change only the release. When an upgrade also needs a new template, Fundamental tells you.
+
+---
+
 ## In-place update
 
 Two cases are covered, both applied as a CloudFormation **stack update** on your running stack:
 
-- **Application / bundle version bump (no template change).** A new platform version ships as new image bundles, selected by two CloudFormation parameters, `FunInfraBundleVersion` and `FunAppBundleVersion`. You update whichever changed against your existing template; no EC2 instance or EKS-node replacement.
-- **Application + infrastructure change (new template).** When a release also changes AWS infrastructure, Fundamental provides a new CloudFormation template. You apply it with **Replace existing template**; in the common case this is still an in-place stack update, and CloudFormation changes only the resources that differ.
+- **New release, same template.** Set `ReleaseVersion` to the new release with **Use existing template**. The image importer loads the new release into your ECR, then the Helm deployer upgrades the Kubernetes workloads to it. No EC2 instance or EKS node is replaced.
+- **New release and new template.** Apply the new template with **Replace existing template** and set `ReleaseVersion` in the same update. In the common case this is still an in-place update, and CloudFormation changes only the resources that differ.
 
-| Parameter | Controls |
-|-----------|----------|
-| `FunInfraBundleVersion` | The infra release to move to. Re-imports the infra bundle and rolls the crd/infra chart + image versions it pins. |
-| `FunAppBundleVersion` | The app release to move to. Re-imports the app bundle and rolls the application chart + image versions it pins. |
+To run a different Nexus version, change `NexusVersion` the same way. Leave it empty to follow the default of each release.
 
-**How it works:** when you change either version, the image-importer re-runs and loads that bundle into your account's ECR. The stack derives the bundle and manifest S3 keys from the version strings, then the helm-deployer runs `helm upgrade --install` using the chart versions pinned in each bundle's `manifest.json`. No EC2 instances or EKS nodes are replaced. You change only the bundle version(s); Fundamental hands you the new version strings.
+### Steps (Console)
 
-### Steps
+1. *(Pre-scan / `SkipImageImport=true` customers only)* load the new release into your ECR first, per the [Image Bundle Guide](./image-bundle-guide.md).
 
-1. *(Pre-scan / `SkipImageImport=true` customers only)* load the new bundle into your ECR first, per the [Image Bundle Guide](./image-bundle-guide.md).
+2. **AWS CloudFormation Console** - your Fundamental Platform stack - **Update**. Choose **Use existing template**, or **Replace existing template** and paste the new template URL when Fundamental provides one. Click **Next**.
 
-2. **AWS CloudFormation Console** - your Fundamental Platform stack - **Update**. Choose **Use existing template** for an application-only update, or **Replace existing template** and paste the new template URL when Fundamental provides one. Click **Next**.
+3. Set `ReleaseVersion` to the new release. For a template update, also set any new parameters and the new `AmiId` if Fundamental provides one. *(Pre-scan customers: leave `SkipImageImport=true`.)*
 
-3. Set `FunInfraBundleVersion` and/or `FunAppBundleVersion` to the new version string(s) Fundamental provided (bump only the bundle that changed). For a template update, also set any new infrastructure parameters and the new `AmiId` if provided. *(Pre-scan customers: also leave `SkipImageImport=true`.)*
+4. Click **Next** through the screens, review the change set, then **Submit**.
 
-4. Click **Next** through the screens - review the change set - **Submit**.
+5. Monitor the **Events** tab until `UPDATE_COMPLETE`. The importer log `/aws/lambda/<DeploymentName>-image-importer` shows the new images being loaded; then the charts roll.
 
-5. Monitor the **Events** tab until `UPDATE_COMPLETE`. The importer log `/aws/lambda/<DeploymentName>-image-importer` shows the new load; then the charts roll.
+### Steps (AWS CLI)
 
-> **Note:** In the application-only case this does not touch the EC2 compute tiers or the EKS control plane - only the bundle import and the Kubernetes workloads.
+Keep every other parameter at its current value and change only `ReleaseVersion`:
+
+```bash
+aws cloudformation describe-stacks --stack-name <your-stack-name> --region "$DEPLOYMENT_REGION" \
+  --query 'Stacks[0].Parameters[].ParameterKey' --output text
+```
+
+```bash
+aws cloudformation update-stack \
+  --stack-name <your-stack-name> \
+  --region "$DEPLOYMENT_REGION" \
+  --use-previous-template \
+  --parameters ParameterKey=ReleaseVersion,ParameterValue=<new-release> \
+               ParameterKey=<OtherParameter>,UsePreviousValue=true \
+  --capabilities CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
+  --role-arn arn:aws:iam::<ACCOUNT_ID>:role/FundamentalPlatform-CFServiceRole
+```
+
+List every other parameter from the first command with `UsePreviousValue=true`; a parameter you leave out returns to its template default. For a new template, replace `--use-previous-template` with `--template-url "<NEW_TEMPLATE_URL>"`.
+
+> **Note:** A release-only update does not touch the EC2 compute tiers or the EKS control plane, only the image import and the Kubernetes workloads.
 
 ---
 
-## Upgrading from pre-v2.0.0 (service-role deployments)
+## If an update fails
 
-If you deployed using the CloudFormation service role on a version prior to v2.0.0, the role needs additional permissions for the EKS tier added in v2.0.0. Before upgrading:
+CloudFormation rolls a failed update back to the previous release and template on its own. The stack ends in `UPDATE_ROLLBACK_COMPLETE` and keeps running the version it ran before. Check the first `FAILED` event for the cause:
 
-1. Re-run `cloudformation-deploy-role/create-role.sh` from the cookbook, or re-apply the policy files in `cloudformation-deploy-role/policies/`.
-2. Then update the stack in place as described above.
+```bash
+aws cloudformation describe-stack-events --stack-name <your-stack-name> --region "$DEPLOYMENT_REGION" \
+  --query 'StackEvents[?contains(ResourceStatus, `FAILED`)].[Timestamp,LogicalResourceId,ResourceStatusReason]' --output table
+```
 
-Skipping the role refresh causes the upgrade to fail with `AccessDenied` on EKS resources.
+If the stack ends in `UPDATE_ROLLBACK_FAILED`, the rollback itself could not finish. Do not delete the stack. Send Fundamental the failed events above, and resume the rollback once the cause is understood:
+
+```bash
+aws cloudformation continue-update-rollback --stack-name <your-stack-name> --region "$DEPLOYMENT_REGION" \
+  --role-arn arn:aws:iam::<ACCOUNT_ID>:role/FundamentalPlatform-CFServiceRole
+```
+
+---
+
+## Moving from 2.x to 4.x
+
+A 2.x stack selects its version with two parameters, `FunInfraBundleVersion` and `FunAppBundleVersion`. In 4.x both are replaced by `ReleaseVersion`, so moving to 4.x changes the template and the release in one update. Please contact Fundamental before you start: we confirm the release, the template URL and the AMI for your region with you.
+
+1. Refresh the deploy role: re-run `cloudformation-deploy-role/create-role.sh` from the cookbook, or re-apply the policy files in `cloudformation-deploy-role/policies/`. An update with an outdated role fails with `AccessDenied`.
+2. Update the stack with **Replace existing template** and the 4.x template URL. Set `ReleaseVersion`, and `AmiId` if Fundamental gives you a new one. `FunInfraBundleVersion` and `FunAppBundleVersion` no longer appear.
+3. Follow the rest of the steps above.

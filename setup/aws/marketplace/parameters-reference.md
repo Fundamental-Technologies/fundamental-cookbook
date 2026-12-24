@@ -1,6 +1,6 @@
 # Parameters Reference
 
-This is the complete CloudFormation parameter reference for Fundamental Platform v2.0.0, including a ready-to-edit `params.json` for AWS CLI deploys. Most parameters have production-ready defaults; a standard deployment only requires the values in the **Required** group below.
+This is the complete CloudFormation parameter reference for Fundamental Platform 4.x, including a ready-to-edit `params.json` for AWS CLI deploys. Most parameters have production-ready defaults; a standard deployment only requires the values in the **Required** group below.
 
 > The Marketplace Console launch shows the same parameters as a form and pre-fills version-pinned values. Use this reference for CLI deploys or before changing a non-default parameter.
 
@@ -10,10 +10,13 @@ This is the complete CloudFormation parameter reference for Fundamental Platform
 
 | Parameter | What it is | How to get the value |
 |-----------|-----------|----------------------|
+| `ReleaseVersion` | The Fundamental release to deploy, for example `4.0.0`. | Fundamental gives you the release. Change it on a stack update to upgrade (see the [Upgrade Guide](./update-guide.md)). |
 | `AmiId` | Platform AMI for the EC2 compute tiers. | Fundamental shares this AMI with your account, one per region. The Console Launch page pre-fills it; for CLI deploys, copy it from that page or ask Fundamental for the AMI ID in your region. |
 | `CloudFormationExecutionRoleArn` | IAM role CloudFormation runs as. The stack grants this role EKS cluster-admin to bootstrap cluster access entries. | The `FundamentalPlatform-CFServiceRole` ARN from `create-role.sh`. Pass the same ARN as `--role-arn` (Console: **Permissions**). |
 | `ConsumerVpc1Id` | The VPC where your client applications run and call the private API from. **At least one Consumer VPC is required.** | An existing VPC in your account, or create a minimal one (see the Deployment Guide → Networking). |
 | `ConsumerVpc1SubnetIds` | Comma-separated subnet IDs in that VPC that receive the API endpoint. | Subnets in `ConsumerVpc1Id`. No internet egress required. |
+| `CustomCertificateArn` | ACM certificate for the four platform hostnames, in the deployment region. | See the Deployment Guide → TLS Certificate and DNS. |
+| `BaseDomain` | Domain under which the platform hostnames are created, for example `ml.example.com`. | A domain you control. |
 
 > **`CloudFormationExecutionRoleArn` vs `EksAdminRoleArn`:** keep them as different roles. `CloudFormationExecutionRoleArn` is the deploy role. `EksAdminRoleArn` is an optional human or SSO role for `kubectl`. Reusing the same ARN makes the stack try to create a duplicate EKS access entry and fail.
 
@@ -39,8 +42,9 @@ This is the complete CloudFormation parameter reference for Fundamental Platform
 | `VpcCidr` | `10.0.0.0/16` | Platform VPC CIDR (must match when bringing an existing VPC). |
 | `PrivateSubnet1Cidr` / `PrivateSubnet2Cidr` | `10.0.11.0/24` / `10.0.12.0/24` | Used only when creating a new VPC. |
 | `ConsumerVpc2Id` through `ConsumerVpc5Id` plus subnet IDs | *(empty)* | Up to four additional consumer VPCs. |
+| `ConsumerVpc1HostedZoneId` through `ConsumerVpc5HostedZoneId` | *(empty)* | Private hosted zone of each consumer VPC, where the stack creates the host records when `CreateRecords=true`. |
 | `CreateVpcEndpoints` | `true` | Master toggle for all VPC endpoints. Set `false` only if you have already provisioned them in your VPC. |
-| `CreateEndpoint*` (S3, Kms, ExecuteApi, Monitoring, Logs, Ssm, SsmMessages, Ec2Messages, SecretsManager, Sts, MeteringMarketplace) | `true` | Per‑service endpoint toggles. Leave on unless an endpoint already exists. |
+| `CreateEndpoint*` (S3, Kms, Monitoring, Logs, Ssm, SsmMessages, Ec2Messages, SecretsManager, Sts, MeteringMarketplace) | `true` | Per‑service endpoint toggles. Leave on unless an endpoint already exists. |
 
 ---
 
@@ -48,17 +52,15 @@ This is the complete CloudFormation parameter reference for Fundamental Platform
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `ApiInstanceType` | `m7i.4xlarge` | API tier. |
-| `ApiDesiredCapacity` | `1` | API instance count. |
-| `ModelCpuInstanceType` | `c7i.48xlarge` | CPU model tier. |
+| `ModelCpuInstanceType` | `c7i.48xlarge` | CPU model tier. Allowed: `c7i.48xlarge`, `c7i.24xlarge`, `c7i.12xlarge`, `m5.8xlarge`. |
 | `ModelCpuDesiredCapacity` | `1` | |
-| `ModelGpuInstanceType` | `p5en.48xlarge` | GPU inference tier. `p5en.48xlarge` is the production instance type; contact Fundamental if capacity is unavailable in your region. |
+| `ModelGpuInstanceType` | `p5en.48xlarge` | GPU tier. Supported for tabular: `g5.8xlarge`, `g5.16xlarge`, `g6.8xlarge`, `g6.16xlarge`, `g6e.4xlarge`, `g6e.8xlarge`, `p4d.24xlarge`, `p5.48xlarge`, `p5en.48xlarge`. Supported for forecasting: `p5.48xlarge`, `p5en.48xlarge`. See [Supported GPU instance types](./deployment-guide.md#supported-gpu-instance-types). |
 | `ModelGpuDesiredCapacity` | `1` | |
-| `ModelOrchestrationInstanceType` | `m7i.8xlarge` | Temporal workflow worker (confidential compute). Allowed: `m7i.4xlarge`, `m7i.8xlarge`, `m7i.12xlarge`, `m5.8xlarge`. |
+| `ModelOrchestrationInstanceType` | `m7i.12xlarge` | Temporal workflow worker (confidential compute). Allowed: `m7i.4xlarge`, `m7i.8xlarge`, `m7i.12xlarge`, `m5.8xlarge`. |
 | `ModelOrchestrationDesiredCapacity` | `1` | Set `0` to disable the Temporal worker tier entirely. |
 | `PreferredAvailabilityZone` | *(empty)* | AZ for GPU Capacity Block (e.g. `us-west-1a`). |
 | `CapacityReservationId` | *(empty)* | GPU Capacity Block reservation (e.g. `cr-1234567890abcdef0`). |
-| `ApiS3Path` / `ModelCpuS3Path` / `ModelGpuS3Path` / `ModelOrchestrationS3Path` | version‑pinned | Override the artifact version per tier. Leave at the pinned default. Only set when Fundamental gives you a specific version string. |
+| `ModelCpuS3Path` / `ModelGpuS3Path` / `ModelOrchestrationS3Path` | *(empty)* | Advanced: per-tier override of the model artifacts. Leave empty; the release and `NexusVersion` select them. Set only when Fundamental gives you a value. |
 
 ### Optional: Split Train/Predict Tiers
 
@@ -67,10 +69,10 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 | Parameter | Default | Notes |
 |-----------|---------|-------|
 | `EnableModelCpuTrain` / `EnableModelCpuPredict` | `false` | Dedicated CPU fleet for training or inference. When enabled, replaces the legacy ModelCPU tier for that workload type. |
-| `ModelCpuTrainInstanceType` / `ModelCpuPredictInstanceType` | `c7i.48xlarge` | |
+| `ModelCpuTrainInstanceType` / `ModelCpuPredictInstanceType` | `c7i.12xlarge` / `c7i.48xlarge` | |
 | `ModelCpuTrainDesiredCapacity` / `ModelCpuPredictDesiredCapacity` | `1` | |
 | `EnableModelGpuTrain` / `EnableModelGpuPredict` | `false` | Dedicated GPU fleet for training or inference. |
-| `ModelGpuTrainInstanceType` / `ModelGpuPredictInstanceType` | `p5en.48xlarge` | |
+| `ModelGpuTrainInstanceType` / `ModelGpuPredictInstanceType` | `p5en.48xlarge` | Same supported types as `ModelGpuInstanceType`. |
 | `ModelGpuTrainDesiredCapacity` / `ModelGpuPredictDesiredCapacity` | `1` | |
 
 ---
@@ -79,9 +81,9 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `EksNodeInstanceType` | `m7i.4xlarge` | Worker node type (general‑purpose node groups, one per AZ). |
-| `EksNodeDesiredCapacity` | `1` | Nodes per AZ group. |
-| `EksNodeMinCapacity` / `EksNodeMaxCapacity` | `1` / `1` | Auto Scaling bounds. |
+| `EksNodeInstanceType` | `m7i.4xlarge` | Worker node type (two general‑purpose node groups, one per AZ). Allowed: `m7i.4xlarge`, `m7i.8xlarge`. |
+| `EksNodeDesiredCapacity` | `2` | Nodes per AZ group. |
+| `EksNodeMinCapacity` / `EksNodeMaxCapacity` | `1` / `2` | Auto Scaling bounds per group. |
 | `EksNodeRootVolumeSize` | `100` | Root EBS GiB per node. |
 | `EnableEksHeavyNodeGroup` | `false` | Runs one additional dedicated (tainted) EKS node for heavier workloads, on top of the worker nodes. Disabled by default; set `true` only if Fundamental tells you a workload needs the extra reserved capacity. |
 | `EksHeavyNodeInstanceType` | `m7i.4xlarge` | Instance type for the additional node. Allowed: `m7i.4xlarge`, `m7i.8xlarge`, `r7i.2xlarge`, `r7i.4xlarge`. |
@@ -89,22 +91,40 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 | `PrivateEksClusterEndpoint` | `true` | Private‑only API endpoint. |
 | `EksServiceIpv4Cidr` | `172.21.0.0/16` | Kubernetes service CIDR. |
 | `EksNodeAmiId` | *(empty)* | Optional override; empty uses the EKS‑optimized AMI. |
+| `EnableCloudWatchObservabilityAddon` | `false` | Turns on AWS Container Insights for the cluster. The platform includes its own dashboards. |
+| `HelmOperationTimeoutSeconds` | `850` | Timeout for each Helm install or upgrade. Leave the default. |
 
 ---
 
-## Images and Version
+## Release and Images
 
-`FunInfraBundleVersion` and `FunAppBundleVersion` select the released infra and app bundles. The Console Launch page pre-fills them for the version you pick; for CLI deploys, use the version strings Fundamental gives you.
+`ReleaseVersion` selects the release. It pins every chart, container image and model version the deployment runs, so it is the only version you set. Fundamental gives you the release; change it on a stack update to upgrade.
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `FunInfraBundleVersion` | version‑pinned | Selects the **infra** bundle (CRDs, infrastructure, the helm‑deployer image, and all third‑party images). The stack derives its bundle/crane/manifest S3 keys from it (`<v>/fundamental-infra-<v>.tar.gz`, `<v>/crane-linux-arm64`, `<v>/manifest.json`) and reads the crd/infra chart versions + helm‑deployer image details from that manifest. Change it on an infra upgrade (see the [Upgrade Guide](./update-guide.md)). |
-| `FunAppBundleVersion` | version‑pinned | Selects the **app** bundle (fundamental-application + app images). The stack derives its bundle/manifest S3 keys from it (`<v>/fundamental-app-<v>.tar.gz`, `<v>/manifest.json`) and reads the application chart version from that manifest. Change it on an app upgrade. |
-| `BundleS3Bucket` | *(shared bundle bucket)* | S3 bucket holding the offline bundle, crane binary, and `manifest.json`. Defaults to the shared bundle bucket Fundamental grants your account read access to; override only if Fundamental tells you to. |
+| `ReleaseVersion` | *(none, required)* | The release to deploy, for example `4.0.0`. The stack reads the release from the bundle bucket in your deployment region. |
+| `NexusVersion` | *(empty)* | The Nexus model version to run, for example `3.0`. Empty runs the release default; the `ResolvedNexusVersion` output shows the version in use. A version the release does not include fails the deployment early with the list of supported versions. Nexus `4.0` does not run on `g4dn.8xlarge`; every supported GPU type works. |
 | `ImageRegistryUri` | *(empty)* | Empty means the importer loads images into **your own** ECR (`<account>.dkr.ecr.<region>.amazonaws.com/fundamental`) and the platform pulls from there. |
-| `SkipImageImport` | `false` | Leave `false` for automatic import. Set `true` only if you loaded the bundle into your ECR yourself first; see the Image Bundle Guide. |
+| `SkipImageImport` | `false` | Leave `false` for automatic import. Set `true` only if you loaded the release into your ECR yourself first; see the [Image Bundle Guide](./image-bundle-guide.md). |
 
-> Chart versions and the helm-deployer image are not separate parameters. They live in each bundle's `manifest.json`, so a given pair of bundle versions pins a self-consistent set. The Kubernetes control-plane version is fixed internally (currently **1.36**) and is not customer-settable.
+> The Kubernetes control-plane version is fixed by the template (currently **1.36**) and is not customer-settable.
+
+---
+
+## TLS and DNS
+
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `CustomCertificateArn` | *(none, required)* | ACM certificate in the deployment region covering `*.<BaseDomain>`, or the four hostnames. |
+| `BaseDomain` | *(empty)* | Domain for the four hostnames `fundamental-api`, `fundamental-portal`, `fundamental-keycloak` and `fundamental-grafana`. |
+| `CreateRecords` | `false` | `true`: the stack creates the four CNAME records in each consumer VPC's hosted zone (or in `PlatformHostedZoneId`). `false`: you create them from the stack outputs. |
+| `PlatformHostedZoneId` | *(empty)* | Only for clients inside the platform VPC itself (existing-VPC deployments): private hosted zone associated with that VPC. |
+
+---
+
+## Unused
+
+`ApiInstanceType` and `ApiDesiredCapacity` are still in the template so that updates of older stacks keep working, but they have no effect: the API runs on the EKS worker nodes. Leave them at their defaults.
 
 ---
 
@@ -112,6 +132,9 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
+| `OtelLogRetentionDays` | `7` | Retention in days of the platform pod-log group in CloudWatch. |
+| `EnableVendorLogForwarding` | `false` | Opt-in: forward platform pod logs to Fundamental support. When `false`, all logs stay in your account. |
+| `VendorLogForwardingDestinationArn` | *(empty)* | Leave empty to use the standard Fundamental destination for your region. |
 | `RsyslogHost` | *(empty)* | Remote syslog server; empty disables forwarding. |
 | `RsyslogPort` / `RsyslogProtocol` | `514` / `tcp` | |
 | `RsyslogCollectFiles` | *(empty)* | Comma‑separated globs to forward. |
@@ -119,26 +142,43 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 
 ---
 
+## Advanced
+
+Leave these at their defaults. Please consult Fundamental before changing any of them.
+
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `HostPrefix` | *(empty)* | Replaces the first label, `fundamental`, of the four hostnames. Changing it on a running stack changes every hostname, so the certificate and DNS records must cover the new names. |
+| `RedeployNonce` | *(empty)* | Any new value re-runs the release install on a stack update even when `ReleaseVersion` is unchanged. Used only when Fundamental asks you to. |
+| `BundleS3Bucket` | *(empty)* | Override for the bucket holding the release. Empty uses Fundamental's bundle bucket in your deployment region. |
+| `ModelImagesS3Bucket` | *(empty)* | Override for the bucket holding the encrypted model images. Empty uses Fundamental's bucket in your deployment region. |
+| `ExistingHelmDeployerLambdaRoleArn` | *(empty)* | An existing role for the Helm deployer Lambda. Empty lets the stack create it. |
+
+---
+
 ## `params.json` template (CLI deploy)
 
-Fill the six required values: `FunInfraBundleVersion`, `FunAppBundleVersion`, `AmiId`, `CloudFormationExecutionRoleArn`, `ConsumerVpc1Id`, and `ConsumerVpc1SubnetIds`. Everything else uses the template default. `DeploymentName` defaults to `fundamental`; `EksAdminRoleArn` is optional.
+Fill the required values: `ReleaseVersion`, `AmiId`, `CloudFormationExecutionRoleArn`, `ConsumerVpc1Id`, `ConsumerVpc1SubnetIds`, `CustomCertificateArn` and `BaseDomain`. Everything else uses the template default. `DeploymentName` defaults to `fundamental`; `EksAdminRoleArn` is optional.
 
 Do not change `ModelGpuInstanceType` as a capacity workaround without checking with Fundamental.
 
 ```json
 [
-  { "ParameterKey": "FunInfraBundleVersion",          "ParameterValue": "REPLACE_WITH_INFRA_VERSION" },
-  { "ParameterKey": "FunAppBundleVersion",            "ParameterValue": "REPLACE_WITH_APP_VERSION" },
+  { "ParameterKey": "ReleaseVersion",                 "ParameterValue": "4.0.0" },
   { "ParameterKey": "DeploymentName",                 "ParameterValue": "fundamental" },
   { "ParameterKey": "AmiId",                          "ParameterValue": "ami-REPLACE_ME" },
   { "ParameterKey": "CloudFormationExecutionRoleArn", "ParameterValue": "arn:aws:iam::<ACCOUNT_ID>:role/FundamentalPlatform-CFServiceRole" },
   { "ParameterKey": "ConsumerVpc1Id",                 "ParameterValue": "vpc-REPLACE_ME" },
   { "ParameterKey": "ConsumerVpc1SubnetIds",          "ParameterValue": "subnet-REPLACE_ME,subnet-REPLACE_ME_2" },
+  { "ParameterKey": "CustomCertificateArn",           "ParameterValue": "arn:aws:acm:<REGION>:<ACCOUNT_ID>:certificate/REPLACE_ME" },
+  { "ParameterKey": "BaseDomain",                     "ParameterValue": "ml.example.com" },
+  { "ParameterKey": "CreateRecords",                  "ParameterValue": "true" },
+  { "ParameterKey": "ConsumerVpc1HostedZoneId",       "ParameterValue": "Z_REPLACE_ME" },
   { "ParameterKey": "EksAdminRoleArn",                "ParameterValue": "arn:aws:iam::<ACCOUNT_ID>:role/<your-kubectl-role>" }
 ]
 ```
 
-> `FunInfraBundleVersion` and `FunAppBundleVersion` are required with no default. Set both on every deploy using the version strings Fundamental provides. On an upgrade, bump whichever bundle changed. To customize EKS or enable split tiers, add the relevant rows from the tables above.
+> With `CreateRecords=false`, drop `ConsumerVpc1HostedZoneId` and create the DNS records yourself after deployment. To pick a Nexus version, customize EKS or enable split tiers, add the relevant rows from the tables above.
 
 ### Deploy command
 

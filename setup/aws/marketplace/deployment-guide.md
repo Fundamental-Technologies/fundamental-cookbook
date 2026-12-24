@@ -67,12 +67,22 @@ Ensure your AWS account has capacity for the following instance types in your de
 
 | Tier | Recommended | Alternative |
 |------|-------------|-------------|
-| **API** | `m7i.4xlarge` | `m7i.2xlarge` |
 | **Model CPU** | `c7i.48xlarge` | `c7i.24xlarge` |
-| **Model GPU** | `p5en.48xlarge` | `p5e.48xlarge` |
-| **ModelOrchestration** | `m7i.8xlarge` (1 instance) | `m7i.4xlarge`, `m7i.12xlarge` |
-| **EKS worker nodes** | `m7i.4xlarge` × 2 (one per AZ) | — |
-| **EKS additional node** | `m7i.4xlarge` × 1 | `m7i.8xlarge`, `r7i.2xlarge`, `r7i.4xlarge` |
+| **Model GPU** | `p5en.48xlarge` | Any type in [Supported GPU instance types](#supported-gpu-instance-types) |
+| **ModelOrchestration** | `m7i.12xlarge` (1 instance) | `m7i.4xlarge`, `m7i.8xlarge` |
+| **EKS worker nodes** | `m7i.4xlarge` × 4 (two node groups, one per AZ, of 2 nodes each) | `m7i.8xlarge` |
+| **EKS additional node** (off by default) | `m7i.4xlarge` × 1 | `m7i.8xlarge`, `r7i.2xlarge`, `r7i.4xlarge` |
+
+#### Supported GPU instance types
+
+The Model GPU tier (`ModelGpuInstanceType`, and `ModelGpuTrainInstanceType` / `ModelGpuPredictInstanceType` for split tiers) is supported on these types:
+
+| Workload | Supported instance types |
+|----------|--------------------------|
+| **Tabular** (classification and regression) | `g5.8xlarge`, `g5.16xlarge`, `g6.8xlarge`, `g6.16xlarge`, `g6e.4xlarge`, `g6e.8xlarge`, `p4d.24xlarge`, `p5.48xlarge`, `p5en.48xlarge` |
+| **Forecasting** | `p5.48xlarge`, `p5en.48xlarge` |
+
+Choose a type from the forecasting row if you use forecasting. The template also accepts `g4dn.8xlarge` and `p5e.48xlarge`, but they are not supported. Check that your account has quota for the type in your deployment region before you deploy.
 
 ### Container Images
 
@@ -80,34 +90,38 @@ You do **not** host images, supply registry credentials, or run any manual image
 
 **How it works (automatic - this is the default):**
 
-- Fundamental publishes separate **infra** and **app** bundles, each with a `manifest.json`, to an S3 bucket your account can read. `FunInfraBundleVersion` and `FunAppBundleVersion` select the release; the stack derives the bundle, manifest, and `crane` keys from those values.
-- The stack's image-importer Lambda runs inside the platform VPC before the Kubernetes workloads, creates the needed ECR repositories in your account, and pushes the bundle contents there. The helm-deployer Lambda and EKS nodes then pull from your own registry.
+- Fundamental publishes each release, for example `4.0.0`, as one folder in a bundle bucket in your deployment region that your account can read. The folder lists every container image and Helm chart of the release and the versions they run at.
+- `ReleaseVersion` selects the release. It is the only version you set: the charts, images and model versions all follow from it.
+- The stack's image-importer Lambda runs inside the platform VPC before the Kubernetes workloads, creates the needed ECR repositories in your account, and pushes the release's images there. The helm-deployer Lambda and EKS nodes then pull from your own registry.
 
 Nothing leaves AWS: the bundle download and the image pushes stay inside AWS over VPC endpoints the stack provisions for you (S3 for the bundle, ECR API/Docker for the images). There is no cross-account image pull and no registry credential to manage.
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `FunInfraBundleVersion` | Selects the **infra** bundle release (CRDs + infrastructure + helm-deployer + third-party images). The stack derives the infra bundle/crane/manifest S3 keys from it. Pre-filled for this version; change it on an infra upgrade. | *(version-pinned)* |
-| `FunAppBundleVersion` | Selects the **app** bundle release (application + app images). The stack derives the app bundle/manifest S3 keys from it. Pre-filled for this version; change it on an app upgrade. | *(version-pinned)* |
-| `BundleS3Bucket` | S3 bucket holding the bundle, crane binary, and `manifest.json`. Defaults to the shared bundle bucket your account is granted read access to. | *(shared bundle bucket)* |
+| `ReleaseVersion` | The Fundamental release to deploy, for example `4.0.0`. Required. Change it on a stack update to upgrade. | *(none)* |
+| `NexusVersion` | The Nexus model version to run, for example `3.0`. Leave empty for the release default. See [Nexus version](#nexus-version). | *(empty)* |
 | `ImageRegistryUri` | ECR prefix the platform pulls from. Leave empty to use your own account's registry (`<account>.dkr.ecr.<region>.amazonaws.com/fundamental`), which the importer populates. | *(empty)* |
-| `SkipImageImport` | Leave `false` for the automatic import. Set `true` only if you have loaded the bundle into your ECR yourself (see the optional pre-scan path below). | `false` |
+| `SkipImageImport` | Leave `false` for the automatic import. Set `true` only if you have loaded the release into your ECR yourself (see the optional pre-scan path below). | `false` |
 
-**Optional - pre-scan the images first.** If your security process requires scanning every image before it reaches your cluster, ask Fundamental for the bundle, load it into your ECR yourself with the included loader, then deploy with `SkipImageImport=true`. The stack then skips the importer and uses the images you already loaded. See the [Image Bundle Guide](./image-bundle-guide.md).
+**Optional - pre-scan the images first.** If your security process requires scanning every image before it reaches your cluster, load the release into your ECR yourself with the included loader, then deploy with `SkipImageImport=true`. The stack then skips the importer and uses the images you already loaded. See the [Image Bundle Guide](./image-bundle-guide.md).
 
-> **Note:** Service-role customers updating from a pre-EKS version must refresh the deploy role before upgrading to v2.0.0 or later. See the [Upgrade Guide](./update-guide.md).
+#### Nexus version
+
+A release can run more than one Nexus model version. `NexusVersion` picks one; leave it empty to run the release default. The stack output `ResolvedNexusVersion` shows the version the deployment runs. If you set a version the release does not include, the deployment fails early with a message that lists the supported versions.
+
+Nexus `4.0` needs a GPU with bfloat16 support, which every type in [Supported GPU instance types](#supported-gpu-instance-types) has. The stack refuses `NexusVersion=4.0` with `g4dn.8xlarge`.
 
 ### Set Environment Variables
 
 ```bash
 export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export DEPLOYMENT_REGION=us-west-1
-export FUNDAMENTAL_VERSION=2.0.0
+export RELEASE_VERSION=4.0.0
 ```
 
-> **Supported Regions:** `us-west-1`, `us-east-1`
+> **Supported Regions:** `us-west-1`, `us-east-1`, `us-west-2`. Contact Fundamental for another region.
 
-### 1. Permissions — Create the CloudFormation Service Role
+### 1. Permissions: Create the CloudFormation Service Role
 
 Deploy with the provided **CloudFormation Service Role**. CloudFormation assumes this role to create the platform, and the stack grants it EKS cluster-admin so it can bootstrap cluster access entries. This is the supported deployment path.
 
@@ -179,8 +193,7 @@ Collect these values before launching the stack:
 
 | Parameter | Description | Example | Notes |
 |-----------|-------------|---------|-------|
-| `FunInfraBundleVersion` | The **infra** bundle version to deploy. | `2.0.0` | Required. The Console pre-fills it; CLI deploys must pass it explicitly. Use the value Fundamental provides. |
-| `FunAppBundleVersion` | The **app** bundle version to deploy. | `1.7.0` | Required. The Console pre-fills it; CLI deploys must pass it explicitly. Use the value Fundamental provides. |
+| `ReleaseVersion` | The Fundamental release to deploy. | `4.0.0` | Required, with no default. Use the release Fundamental gives you. |
 | `AmiId` | Platform AMI for the three EC2 compute tiers | `ami-0abc123def456789a` | Shared with your account by Fundamental (one per region). The Console Launch page pre-fills it; for a CLI deploy, copy it from that page or ask Fundamental. |
 | `CloudFormationExecutionRoleArn` | IAM role CloudFormation runs as (also granted EKS cluster-admin to bootstrap access entries) | `arn:aws:iam::123456789012:role/FundamentalPlatform-CFServiceRole` | The service-role ARN from `create-role.sh` (pass the same ARN as `--role-arn`). Keep it **different** from `EksAdminRoleArn`. |
 | `ConsumerVpc1Id` | VPC where your applications call the API | `vpc-0abc123def456` | At least one Consumer VPC is required - see [Networking](#networking). |
@@ -226,24 +239,21 @@ The defaults are suitable for a standard deployment. Change these only when you 
 
 #### Compute Tiers
 
-The platform consists of four EC2 compute tiers:
+The platform runs three EC2 compute tiers. The API, the portal and the other services run on the EKS worker nodes.
 
 | Tier | Purpose | Default Instance | Default Count |
 |------|---------|-----------------|---------------|
-| **API** | Handles incoming API requests | `m7i.4xlarge` | 1 |
 | **ModelCPU** | Runs CPU-based model processing and orchestration | `c7i.48xlarge` | 1 |
 | **ModelGPU** | Runs GPU-accelerated inference workloads | `p5en.48xlarge` | 1 |
-| **ModelOrchestration** | Temporal workflow worker (confidential compute) | `m7i.8xlarge` | 1 |
+| **ModelOrchestration** | Temporal workflow worker (confidential compute) | `m7i.12xlarge` | 1 |
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `ApiInstanceType` | Instance type for API tier | `m7i.4xlarge` |
-| `ApiDesiredCapacity` | Number of API instances | `1` |
 | `ModelCpuInstanceType` | Instance type for CPU model tier | `c7i.48xlarge` |
 | `ModelCpuDesiredCapacity` | Number of CPU model instances | `1` |
-| `ModelGpuInstanceType` | Instance type for GPU tier | `p5en.48xlarge` |
+| `ModelGpuInstanceType` | Instance type for GPU tier. See [Supported GPU instance types](#supported-gpu-instance-types). | `p5en.48xlarge` |
 | `ModelGpuDesiredCapacity` | Number of GPU instances | `1` |
-| `ModelOrchestrationInstanceType` | Instance type for the Temporal worker tier | `m7i.8xlarge` |
+| `ModelOrchestrationInstanceType` | Instance type for the Temporal worker tier | `m7i.12xlarge` |
 | `ModelOrchestrationDesiredCapacity` | Number of Temporal worker instances. Set `0` to disable this tier. | `1` |
 
 #### Optional: Split Train/Predict Tiers
@@ -253,7 +263,7 @@ CPU and GPU workloads can be split into separate **train** and **predict** fleet
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `EnableModelCpuTrain` / `EnableModelCpuPredict` | Deploy a dedicated ModelCPU train or predict fleet | `false` |
-| `ModelCpuTrainInstanceType` / `ModelCpuPredictInstanceType` | Instance types for each fleet | `c7i.48xlarge` |
+| `ModelCpuTrainInstanceType` / `ModelCpuPredictInstanceType` | Instance types for each fleet | `c7i.12xlarge` / `c7i.48xlarge` |
 | `ModelCpuTrainDesiredCapacity` / `ModelCpuPredictDesiredCapacity` | Fleet sizes | `1` |
 | `EnableModelGpuTrain` / `EnableModelGpuPredict` | Deploy a dedicated ModelGPU train or predict fleet | `false` |
 | `ModelGpuTrainInstanceType` / `ModelGpuPredictInstanceType` | Instance types for each GPU fleet | `p5en.48xlarge` |
@@ -355,7 +365,7 @@ aws cloudformation describe-stack-resources \
 
 #### C. Verify EC2 Instances
 
-You should see the EC2 compute tiers running: `api`, `modelcpu`, `modelgpu`, and `modelorchestration` unless you disabled that tier. The private EKS worker nodes also appear as EC2 instances.
+You should see the EC2 compute tiers running: `modelcpu`, `modelgpu`, and `model-orchestration` unless you disabled that tier. The private EKS worker nodes also appear as EC2 instances.
 
 **Using AWS Console:**
 
@@ -413,31 +423,35 @@ Use the portal to create API keys and invite the rest of your team.
 
 ## Part 2: Connect Your Application
 
-To call the Fundamental API, grant your application IAM permission to invoke it.
+Your applications call the platform API at `https://fundamental-api.<BaseDomain>` with an API key, from a network that resolves the private DNS records from Step 3: a consumer VPC, or a network connected to it.
 
 ### Stack Outputs Reference
 
-The stack provides these outputs for application access:
+| Output | Use |
+|--------|-----|
+| `PlatformApiHostName` | API hostname your applications and the SDK call |
+| `PlatformPortalHostName` | Portal hostname, where users sign in and create API keys |
+| `ConsumerVpc1EndpointId` (to `ConsumerVpc5EndpointId`) | The PrivateLink endpoint the stack created in each consumer VPC |
+| `ResolvedNexusVersion` | The Nexus version the deployment runs |
 
-| Output | Use Case |
-|--------|----------|
-| `RestApiEndpoint` | The API URL your application calls |
-| `ApiGatewayInvokePolicyArn` | Attach to your existing IAM roles |
-| `ApiGatewayExecuteRoleArn` | Use directly if you don't have existing roles |
-| `ApiGatewayExecuteInstanceProfileArn` | Attach to EC2 instances |
+### Create an API key
 
-### Grant API Access
+Sign in to the portal (see [First Login](#7-first-login)) and create an API key. The portal shows a key only once, so store it in your secrets manager. Keys do not expire by default; you can choose an expiry when you create one, and revoke a key at any time.
 
-Choose the option that matches where your application runs:
+### Configure the SDK
 
-| Option | When to Use | What to Do |
-|--------|-------------|------------|
-| **A. Attach Managed Policy** | Your application already has an IAM role | Attach `ApiGatewayInvokePolicyArn` to your existing role |
-| **B. Use Provided Role** | You don't have an existing role (Lambda, ECS, etc.) | Use `ApiGatewayExecuteRoleArn` directly |
-| **C. Use Instance Profile** | EC2 instances | Attach `ApiGatewayExecuteInstanceProfileArn` when launching |
+Install the Python SDK and point it at your deployment. The SDK is not on public PyPI: it installs from Fundamental's Cloudsmith index with a token Fundamental provides for your organization.
+
+```bash
+pip install --extra-index-url "https://token:<your-cloudsmith-token>@dl.cloudsmith.io/basic/fundamental/fundamental-client/python/simple/" fundamental-client
+export FUNDAMENTAL_API_URL=https://<PlatformApiHostName>
+export FUNDAMENTAL_API_KEY=<your-api-key>
+```
+
+`FUNDAMENTAL_API_URL` must be the private API hostname of your deployment; without it the SDK calls Fundamental's hosted service.
 
 For a quick test, see [Appendix: Quick Test](#appendix-quick-test).
- 
+
 ---
 
 ## Troubleshooting
@@ -449,169 +463,52 @@ For a quick test, see [Appendix: Quick Test](#appendix-quick-test).
 
 ### Stack creation fails with IAM errors
 
-- Ensure you included `--capabilities CAPABILITY_NAMED_IAM` in the CLI command
-- Or checked the IAM acknowledgment box in the Console
+- Ensure you included `--capabilities CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND` in the CLI command
+- Or checked the IAM acknowledgment boxes in the Console
 
-### Cannot connect to API
+### Stack creation fails on the release or Nexus version
 
-- Verify your application's IAM role has the `ApiGatewayInvokePolicyArn` policy attached (or is using the provided role)
-- Ensure your application is running in the VPC/subnets you specified during deployment
-- Check that `fundamental-api.<BaseDomain>` resolves from the client. With `CreateRecords=false`, the CNAME records from Step 3 must be created by you
+- `ReleaseVersion` must name a release Fundamental published, for example `4.0.0`. A release that does not exist fails the stack when it reads the release from the bundle bucket, and the stack rolls back.
+- If `NexusVersion` is not part of the release, the error lists the versions the release supports. Pick one of them, or leave `NexusVersion` empty.
+- `NexusVersion=4.0` with `ModelGpuInstanceType=g4dn.8xlarge` is refused before any resource is created. Choose a GPU type from [Supported GPU instance types](#supported-gpu-instance-types).
+
+### Cannot connect to the API or the portal
+
+- Check that `fundamental-api.<BaseDomain>` resolves from the client to the PrivateLink endpoint. With `CreateRecords=false`, you create the CNAME records from Step 3 yourself.
+- Check that the client runs in a consumer VPC you listed at deployment, or in a network routed to it.
+- A `401` response means the API key is missing, revoked or expired. Create a new one in the portal.
 
 ---
 
 ## Appendix: Quick Test
 
-There are two ways to verify the deployment end to end. The helper script is the fastest; the manual CLI steps are included for teams that prefer to run each command themselves.
+The scripts in [`model-test-access/`](./model-test-access/) launch a small jumpbox in your consumer VPC, install the SDK and open a shell where `nexus-test` runs this test for you. See its README.
 
-Both paths require your **Cloudsmith token** to install the SDK. The SDK is not on public PyPI; Fundamental provides a token for your organization.
-
-### Option A: Helper script (recommended)
-
-The scripts in [`model-test-access/`](./model-test-access/) launch a small jumpbox in your consumer VPC, install the SDK, and open a shell for a smoke test against the private API. See the directory README for connection options and cleanup details.
-
-**Prerequisites**
-
-- An SSH client, or the AWS CLI **Session Manager plugin** for the default SSM connection mode. The script supports both; see `ACCESS_MODE` in the README.
-- A consumer VPC whose `execute-api` endpoint is registered with the API.
-- Your Cloudsmith token.
-
-**Run it** from the `model-test-access/` directory:
+To run it yourself instead, use a host that reaches the API, for example a small EC2 instance in your consumer VPC. The host needs Python 3.11 or later, access to `dl.cloudsmith.io` and `pypi.org`, and your Cloudsmith token.
 
 ```bash
-CLOUDSMITH_API_KEY=<your-token> AWS_PROFILE=<your-profile> \
-  ./start-model-test.sh <stack-name> <region>
-```
+python3 -m venv nexus-test && . nexus-test/bin/activate
+pip install --extra-index-url "https://token:<your-cloudsmith-token>@dl.cloudsmith.io/basic/fundamental/fundamental-client/python/simple/" \
+  fundamental-client scikit-learn
 
-When the shell opens, run the bundled smoke test:
+export FUNDAMENTAL_API_URL=https://<PlatformApiHostName>
+export FUNDAMENTAL_API_KEY=<your-api-key>
 
-```bash
-nexus-test
-```
+cat > test_fundamental.py <<'PY'
+from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split
+from fundamental import NEXUSClassifier
 
-**Success criteria:** the test prints a `trained_model_id` and an `accuracy`
-value. Tear everything down when done:
+X, y = load_breast_cancer(return_X_y=True)
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.5, random_state=42)
 
-```bash
-AWS_PROFILE=<your-profile> ./stop-model-test.sh <stack-name> <region>
-```
-
-### Option B: Do it yourself (AWS CLI)
-
-These are the same steps by hand: launch an EC2 instance in your consumer VPC, attach the API invoke role the stack created, install the SDK, and run a short test.
-
-#### 1. Get stack outputs
-
-```bash
-export STACK_NAME=fundamental          # your DeploymentName
-export DEPLOYMENT_REGION=us-west-1
-
-export API_URL=$(aws cloudformation describe-stacks \
-  --stack-name $STACK_NAME --region $DEPLOYMENT_REGION \
-  --query 'Stacks[0].Outputs[?OutputKey==`RestApiEndpoint`].OutputValue' --output text)
-
-export INSTANCE_PROFILE_ARN=$(aws cloudformation describe-stacks \
-  --stack-name $STACK_NAME --region $DEPLOYMENT_REGION \
-  --query 'Stacks[0].Outputs[?OutputKey==`ApiGatewayExecuteInstanceProfileArn`].OutputValue' --output text)
-
-echo "API URL:          $API_URL"
-echo "Instance profile: $INSTANCE_PROFILE_ARN"
-```
-
-#### 2. Create an SSH key pair
-
-```bash
-aws ec2 create-key-pair --key-name fundamental-test-key \
-  --region $DEPLOYMENT_REGION --query 'KeyMaterial' --output text > fundamental-test-key.pem
-chmod 400 fundamental-test-key.pem
-```
-
-#### 3. Launch a client EC2 in your consumer VPC
-
-Use a **public subnet** of the consumer VPC (the VPC whose `execute-api` endpoint
-is registered with the API) so you can SSH in. Replace `<your-vpc-id>` and
-`<your-public-subnet-id>`.
-
-```bash
-export AMI_ID=$(aws ssm get-parameter \
-  --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
-  --region $DEPLOYMENT_REGION --query 'Parameter.Value' --output text)
-
-# Security group allowing SSH from your IP only
-export MY_IP=$(curl -s https://checkip.amazonaws.com)
-export CLIENT_SG=$(aws ec2 create-security-group \
-  --region $DEPLOYMENT_REGION --group-name fundamental-client-sg \
-  --description "Fundamental client access" --vpc-id <your-vpc-id> \
-  --query 'GroupId' --output text)
-aws ec2 authorize-security-group-ingress --region $DEPLOYMENT_REGION \
-  --group-id $CLIENT_SG --protocol tcp --port 22 --cidr ${MY_IP}/32
-
-export INSTANCE_ID=$(aws ec2 run-instances \
-  --image-id $AMI_ID --instance-type t3.large \
-  --subnet-id <your-public-subnet-id> --security-group-ids $CLIENT_SG \
-  --associate-public-ip-address \
-  --iam-instance-profile Arn=$INSTANCE_PROFILE_ARN \
-  --key-name fundamental-test-key \
-  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=fundamental-client}]' \
-  --region $DEPLOYMENT_REGION --query 'Instances[0].InstanceId' --output text)
-
-aws ec2 wait instance-running --instance-ids $INSTANCE_ID --region $DEPLOYMENT_REGION
-export CLIENT_IP=$(aws ec2 describe-instances --instance-ids $INSTANCE_ID \
-  --region $DEPLOYMENT_REGION \
-  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
-echo "Client IP: $CLIENT_IP"
-```
-
-#### 4. SSH into the instance
-
-```bash
-ssh -i fundamental-test-key.pem ec2-user@$CLIENT_IP
-```
-
-#### 5. Install the SDK and run a test
-
-On the instance, set your values (the `API_URL` printed in step 1, your region,
-and your Cloudsmith token), then run:
-
-```bash
-export AWS_REGION=<your-region>
-export FUNDAMENTAL_API_URL=<your-api-url>
-
-sudo dnf install -y python3.11 python3.11-pip
-pip3.11 install \
-  --extra-index-url "https://token:<your-cloudsmith-token>@dl.cloudsmith.io/basic/fundamental/fundamental-client/python/simple/" \
-  "fundamental-client[aws-marketplace]==0.15.0" numpy pandas
-
-cat > test_fundamental.py <<'EOF'
-import os
-import numpy as np
-import pandas as pd
-import fundamental
-from fundamental import NEXUSClassifier, FundamentalAWSMarketplaceClient
-
-fundamental.set_client(FundamentalAWSMarketplaceClient(
-    aws_region=os.environ["AWS_REGION"],
-    api_url=os.environ["FUNDAMENTAL_API_URL"],
-))
-
-model = NEXUSClassifier(mode="speed")
-model.fit(X=pd.DataFrame(np.array([[1], [0]])), y=pd.Series(np.array([0, 1])))
+model = NEXUSClassifier()
+model.fit(X_train, y_train)
 print("Trained model ID:", model.trained_model_id_)
-print("Predictions:", model.predict(pd.DataFrame(np.array([[1], [0]]))))
-EOF
+print("Accuracy:", (model.predict(X_test) == y_test).mean())
+PY
 
-python3.11 test_fundamental.py
+python test_fundamental.py
 ```
 
-**Success criteria:** a `Trained model ID` followed by a prediction array (e.g.
-`[0 1]`).
-
-#### 6. Clean up
-
-```bash
-exit   # leave the SSH session
-aws ec2 terminate-instances --instance-ids $INSTANCE_ID --region $DEPLOYMENT_REGION
-aws ec2 wait instance-terminated --instance-ids $INSTANCE_ID --region $DEPLOYMENT_REGION
-aws ec2 delete-security-group --group-id $CLIENT_SG --region $DEPLOYMENT_REGION
-aws ec2 delete-key-pair --key-name fundamental-test-key --region $DEPLOYMENT_REGION
-```
+**Success criteria:** the script prints a `Trained model ID` and an accuracy.
