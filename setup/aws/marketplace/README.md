@@ -12,3 +12,4 @@ Deploy the Fundamental Platform into your AWS environment via AWS Marketplace an
 | [Image Bundle Guide](image-bundle-guide.md) | Optional: load a release's images into your own ECR yourself (to pre-scan them first). By default the platform loads them automatically. |
 | [CloudFormation Deploy Role](cloudformation-deploy-role/) | IAM service role for deploying the platform |
 | [Cluster Debug Access](cluster-debug-access/) | Temporary `kubectl` access to the private EKS cluster over AWS Systems Manager (no SSH, VPN, or NAT) |
+| [Delete a Deployment](delete-deployment/) | Script and guide to delete a deployment, including the buckets, volumes and container images the stack leaves behind |

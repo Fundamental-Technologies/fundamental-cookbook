@@ -480,6 +480,12 @@ For a quick test, see [Appendix: Quick Test](#appendix-quick-test).
 
 ---
 
+## Delete the deployment
+
+Use [`delete-deployment.sh`](./delete-deployment/): deleting the stack by hand fails while the platform's S3 buckets hold data, and leaves the container images in your ECR. Its README says what is deleted, what stays, and how to keep your trained models.
+
+---
+
 ## Appendix: Quick Test
 
 The scripts in [`model-test-access/`](./model-test-access/) launch a small jumpbox in your consumer VPC, install the SDK and open a shell where `nexus-test` runs this test for you. See its README.
