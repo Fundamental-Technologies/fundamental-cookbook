@@ -30,7 +30,7 @@ AWS_PROFILE=<your-profile> ./delete-deployment.sh <stack-name> <region>
 The script shows the account, the stack and what it is about to delete, and starts only after you type the stack name. Then it:
 
 1. empties the platform's data buckets, every object version included;
-2. deletes the stack and waits for it;
+2. deletes the stack and waits for it, and removes the unused network interfaces the EKS nodes can leave behind, which block the delete;
 3. deletes the EBS volumes the EKS cluster leaves unattached;
 4. reports the access logs bucket it kept, or deletes it if you asked for that;
 5. deletes the `fundamental/*` ECR repositories with the container images in them.
@@ -39,7 +39,7 @@ The script shows the account, the stack and what it is about to delete, and star
 |--------|---------|
 | `--delete-access-logs` | Also delete the S3 access logs bucket. By default it is kept, so you still have the record of who read the platform's buckets. Its logs expire after 90 days. |
 | `--keep-images` | Keep the `fundamental/*` ECR repositories. Use it when you will deploy again in this region: images that are already there are not loaded again, so the new deployment is ready sooner. |
-| `--deployment-name <name>` | The `DeploymentName` of a stack that is already deleted, to remove what it left behind. |
+| `--deployment-name <name>` | The `DeploymentName` of a stack that is already deleted, to remove what it left behind, or of a stack in `REVIEW_IN_PROGRESS`, whose creation never started. |
 | `--yes` | Do not ask for confirmation. |
 | `--timeout-minutes <n>` | How long to wait for the stack. Default 90. |
 
@@ -84,6 +84,7 @@ CloudFormation deletes the stack's resources with the deploy role. The script it
         "cloudformation:DescribeStackEvents",
         "cloudformation:ListStackResources",
         "ec2:DescribeVolumes",
+        "ec2:DescribeNetworkInterfaces",
         "ecr:DescribeRepositories"
       ],
       "Resource": "*"
@@ -113,6 +114,14 @@ CloudFormation deletes the stack's resources with the deploy role. The script it
       "Resource": "*",
       "Condition": {
         "StringEquals": { "aws:ResourceTag/ebs.csi.aws.com/cluster-name": "<DeploymentName>-eks" }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ec2:DeleteNetworkInterface",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/cluster.k8s.amazonaws.com/name": "<DeploymentName>-eks" }
       }
     }
   ]

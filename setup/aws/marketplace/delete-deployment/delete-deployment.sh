@@ -12,7 +12,8 @@
 #   --keep-images             keep the container images (the ECR repositories
 #                             fundamental/*): a new deployment then starts faster
 #   --deployment-name <name>  the DeploymentName of a stack that is already gone, to
-#                             remove what it left behind
+#                             remove what it left behind, or of one whose creation never
+#                             started (REVIEW_IN_PROGRESS)
 #   --yes                     do not ask for confirmation
 #   --timeout-minutes <n>     how long to wait for the stack (default 90)
 #
@@ -20,7 +21,8 @@
 # delete by itself:
 #   1. empties the deployment's S3 buckets (every object version): CloudFormation does
 #      not delete a bucket that holds anything;
-#   2. deletes the stack and waits for it;
+#   2. deletes the stack and waits for it, and removes the unused network interfaces its
+#      EKS nodes leave behind: they block the delete of the nodes' security group;
 #   3. deletes the EBS volumes the EKS cluster leaves unattached;
 #   4. with --delete-access-logs, deletes the access logs bucket;
 #   5. deletes the ECR repositories fundamental/* with their images, unless
@@ -124,6 +126,32 @@ empty_bucket() {
   [ "${total}" -eq 0 ] || echo "   emptied s3://${bucket} (${total} object versions)"
 }
 
+# A node that stops while its network plugin releases an interface leaves it behind,
+# attached to nothing. Never stops the delete: without the permission it says so once.
+INTERFACES_NOTE=false
+delete_unused_interfaces() {
+  local interface interfaces
+  if interfaces="$(aws ec2 describe-network-interfaces --output text --query 'NetworkInterfaces[].NetworkInterfaceId' \
+    --filters "Name=tag:cluster.k8s.amazonaws.com/name,Values=${CLUSTER}" "Name=status,Values=available" 2>"${ERR}")"; then
+    [ "${interfaces}" != None ] || interfaces=""
+    for interface in ${interfaces}; do
+      if aws ec2 delete-network-interface --network-interface-id "${interface}" >/dev/null 2>"${ERR}"; then
+        echo "   deleted unused network interface ${interface}"
+      elif ! grep -q "InvalidNetworkInterfaceID.NotFound" "${ERR}"; then
+        interfaces_note
+      fi
+    done
+  else
+    interfaces_note
+  fi
+}
+
+interfaces_note() {
+  [ "${INTERFACES_NOTE}" = false ] || return 0
+  INTERFACES_NOTE=true
+  echo "   could not remove the unused network interfaces of ${CLUSTER}: $(tr '\n' ' ' <"${ERR}")"
+}
+
 # The other Fundamental Platform stacks of the region: they pull from the same ECR
 # repositories.
 other_deployments() {
@@ -148,6 +176,15 @@ print_failures() {
   done
 }
 
+# The buckets carry the DeploymentName, not the stack name: a live stack may own them.
+no_live_owner() {
+  local owner
+  owner="$(aws cloudformation describe-stacks --output text \
+    --query "Stacks[?!ParentId && Parameters[?ParameterKey=='DeploymentName' && ParameterValue=='${DEPLOYMENT}']].StackName")"
+  [ -z "${owner}" ] || [ "${owner}" = None ] \
+    || die "deployment ${DEPLOYMENT} belongs to a stack that still exists: ${owner}"
+}
+
 # --- what there is to delete --------------------------------------------------
 
 FOUND="$(find_stack "${STACK}")" || die "cannot read stack ${STACK}"
@@ -158,6 +195,13 @@ if [ -n "${STACK_ID}" ]; then
   read -r PARENT PROTECTED NAME <<<"$(aws cloudformation describe-stacks --stack-name "${STACK_ID}" --output text \
     --query "Stacks[0].[ParentId || 'none', to_string(EnableTerminationProtection), Parameters[?ParameterKey=='DeploymentName'].ParameterValue | [0]]")"
   [ "${PARENT}" = none ] || die "${STACK} is a nested stack; give the name of the root stack"
+  # A stack whose creation never started has no resources and no parameters yet.
+  if [ "${STATUS}" = REVIEW_IN_PROGRESS ]; then
+    [ -n "${DEPLOYMENT}" ] || die "the creation of ${STACK} never started, so it does not say which deployment it is.
+Add --deployment-name <DeploymentName> to delete it."
+    no_live_owner
+    NAME="${DEPLOYMENT}"
+  fi
   [ -n "${NAME}" ] && [ "${NAME}" != None ] \
     || die "${STACK} is not a Fundamental Platform stack (it has no DeploymentName parameter)"
   [ -z "${DEPLOYMENT}" ] || [ "${DEPLOYMENT}" = "${NAME}" ] \
@@ -173,11 +217,7 @@ if [ -n "${STACK_ID}" ]; then
 else
   [ -n "${DEPLOYMENT}" ] || die "there is no stack ${STACK} in ${REGION} (account ${ACCOUNT}).
 If it is already deleted, add --deployment-name <DeploymentName> to remove what it left behind."
-  # The buckets carry the DeploymentName, not the stack name: a live stack may own them.
-  OWNER="$(aws cloudformation describe-stacks --output text \
-    --query "Stacks[?!ParentId && Parameters[?ParameterKey=='DeploymentName' && ParameterValue=='${DEPLOYMENT}']].StackName")"
-  [ -z "${OWNER}" ] || [ "${OWNER}" = None ] \
-    || die "deployment ${DEPLOYMENT} belongs to a stack that still exists: ${OWNER}"
+  no_live_owner
 fi
 
 # The images are deleted only from the registry the stack fills by default. One the
@@ -267,6 +307,7 @@ echo ""
 echo "2. Deleting the stack (about 40 minutes)..."
 if [ -n "${STACK_ID}" ]; then
   aws cloudformation delete-stack --stack-name "${STACK_ID}"
+  delete_unused_interfaces
   DEADLINE=$(($(date +%s) + TIMEOUT_MINUTES * 60))
   while :; do
     sleep "${POLL_SECONDS}"
@@ -294,6 +335,7 @@ If it stops on the same resource, send Fundamental the lines above."
     for bucket in ${DATA_BUCKETS}; do
       if bucket_exists "${bucket}"; then empty_bucket "${bucket}" || true; fi
     done
+    delete_unused_interfaces
   done
   echo "   deleted"
 else
