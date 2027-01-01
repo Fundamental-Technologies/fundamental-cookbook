@@ -82,7 +82,7 @@ The Model GPU tier (`ModelGpuInstanceType`, and `ModelGpuTrainInstanceType` / `M
 | **Tabular** (classification and regression) | `g5.8xlarge`, `g5.16xlarge`, `g6.8xlarge`, `g6.16xlarge`, `g6e.4xlarge`, `g6e.8xlarge`, `p4d.24xlarge`, `p5.48xlarge`, `p5en.48xlarge` |
 | **Forecasting** | `p5.48xlarge`, `p5en.48xlarge` |
 
-Choose a type from the forecasting row if you use forecasting. The template also accepts `g4dn.8xlarge` and `p5e.48xlarge`, but they are not supported. Check that your account has quota for the type in your deployment region before you deploy.
+Choose a type from the forecasting row if you use forecasting. Nexus `1.7` is supported only on `p5en.48xlarge`; see [Nexus version](#nexus-version). The template also accepts `g4dn.8xlarge` and `p5e.48xlarge`, but they are not supported. Check that your account has quota for the type in your deployment region before you deploy.
 
 ### Container Images
 
@@ -99,7 +99,7 @@ Nothing leaves AWS: the bundle download and the image pushes stay inside AWS ove
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `ReleaseVersion` | The Fundamental release to deploy, for example `4.0.0`. Required. Change it on a stack update to upgrade. | *(none)* |
-| `NexusVersion` | The Nexus model version to run, for example `3.0`. Leave empty for the release default. See [Nexus version](#nexus-version). | *(empty)* |
+| `NexusVersion` | The Nexus model version to run, for example `4.0`. Leave empty for the newest version in the release. See [Nexus version](#nexus-version). | *(empty)* |
 | `ImageRegistryUri` | ECR prefix the platform pulls from. Leave empty to use your own account's registry (`<account>.dkr.ecr.<region>.amazonaws.com/fundamental`), which the importer populates. | *(empty)* |
 | `SkipImageImport` | Leave `false` for the automatic import. Set `true` only if you have loaded the release into your ECR yourself (see the optional pre-scan path below). | `false` |
 
@@ -107,9 +107,11 @@ Nothing leaves AWS: the bundle download and the image pushes stay inside AWS ove
 
 #### Nexus version
 
-A release can run more than one Nexus model version. `NexusVersion` picks one; leave it empty to run the release default. The stack output `ResolvedNexusVersion` shows the version the deployment runs. If you set a version the release does not include, the deployment fails early with a message that lists the supported versions.
+A release can run more than one Nexus model version. `NexusVersion` picks one; leave it empty to run the newest version in the release (release `4.0.0` is the exception and runs `3.0`). The stack output `ResolvedNexusVersion` shows the version the deployment runs. If you set a version the release does not include, the deployment fails early with a message that lists the supported versions.
 
-Nexus `4.0` needs a GPU with bfloat16 support, which every type in [Supported GPU instance types](#supported-gpu-instance-types) has. The stack refuses `NexusVersion=4.0` with `g4dn.8xlarge`.
+Nexus `1.7` is supported only on `p5en.48xlarge`. The stack does not check this: on a smaller GPU it can start, and then fail on large predictions. If you set `NexusVersion` to `1.7`, keep the GPU type at `p5en.48xlarge`, for both fleets if you use split tiers.
+
+Nexus `4.0` and newer need a GPU with bfloat16 support, which every type in [Supported GPU instance types](#supported-gpu-instance-types) has. The stack refuses `g4dn.8xlarge` unless `NexusVersion` is `1.7` or `3.0`.
 
 ### Set Environment Variables
 
@@ -470,7 +472,7 @@ For a quick test, see [Appendix: Quick Test](#appendix-quick-test).
 
 - `ReleaseVersion` must name a release Fundamental published, for example `4.0.0`. A release that does not exist fails the stack when it reads the release from the bundle bucket, and the stack rolls back.
 - If `NexusVersion` is not part of the release, the error lists the versions the release supports. Pick one of them, or leave `NexusVersion` empty.
-- `NexusVersion=4.0` with `ModelGpuInstanceType=g4dn.8xlarge` is refused before any resource is created. Choose a GPU type from [Supported GPU instance types](#supported-gpu-instance-types).
+- A `g4dn.8xlarge` GPU type is refused before any resource is created, unless `NexusVersion` is `1.7` or `3.0`. Choose a GPU type from [Supported GPU instance types](#supported-gpu-instance-types).
 
 ### Cannot connect to the API or the portal
 

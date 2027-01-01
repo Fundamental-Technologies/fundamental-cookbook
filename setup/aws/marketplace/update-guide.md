@@ -24,7 +24,13 @@ Two cases are covered, both applied as a CloudFormation **stack update** on your
 - **New release, same template.** Set `ReleaseVersion` to the new release with **Use existing template**. The image importer loads the new release into your ECR, then the Helm deployer upgrades the Kubernetes workloads to it. No EC2 instance or EKS node is replaced.
 - **New release and new template.** Apply the new template with **Replace existing template** and set `ReleaseVersion` in the same update. In the common case this is still an in-place update, and CloudFormation changes only the resources that differ.
 
-To run a different Nexus version, change `NexusVersion` the same way. Leave it empty to follow the default of each release.
+### Nexus version
+
+With `NexusVersion` empty, the deployment runs the newest Nexus version in the release, so an upgrade can also change the model. To keep the one you run today, set `NexusVersion` to it in the same update. The stack output `ResolvedNexusVersion` shows which one that is. Nexus `1.7` is supported only on the `p5en.48xlarge` GPU type.
+
+If your GPU type is `g4dn.8xlarge`, set `NexusVersion` to `3.0` in the same update. Nexus `4.0` and newer run out of memory on it, and only templates `4.2.1` and newer refuse that combination.
+
+A deployment serves one Nexus version at a time. A model you trained on one version is used with that version: after a change, train your models again, or set `NexusVersion` back to use the earlier ones.
 
 ### Steps (Console)
 
@@ -87,5 +93,5 @@ aws cloudformation continue-update-rollback --stack-name <your-stack-name> --reg
 A 2.x stack selects its version with two parameters, `FunInfraBundleVersion` and `FunAppBundleVersion`. In 4.x both are replaced by `ReleaseVersion`, so moving to 4.x changes the template and the release in one update. Please contact Fundamental before you start: we confirm the release, the template URL and the AMI for your region with you.
 
 1. Refresh the deploy role: re-run `cloudformation-deploy-role/create-role.sh` from the cookbook, or re-apply the policy files in `cloudformation-deploy-role/policies/`. An update with an outdated role fails with `AccessDenied`.
-2. Update the stack with **Replace existing template** and the 4.x template URL. Set `ReleaseVersion`, and `AmiId` if Fundamental gives you a new one. `FunInfraBundleVersion` and `FunAppBundleVersion` no longer appear.
+2. Update the stack with **Replace existing template** and the 4.x template URL. Set `ReleaseVersion`, and `AmiId` if Fundamental gives you a new one. `FunInfraBundleVersion` and `FunAppBundleVersion` no longer appear. To keep the model a 2.x stack runs, set `NexusVersion` to `3.0`; see [Nexus version](#nexus-version).
 3. Follow the rest of the steps above.

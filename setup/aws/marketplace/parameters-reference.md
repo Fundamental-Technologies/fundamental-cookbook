@@ -54,7 +54,7 @@ This is the complete CloudFormation parameter reference for Fundamental Platform
 |-----------|---------|-------|
 | `ModelCpuInstanceType` | `c7i.48xlarge` | CPU model tier. Allowed: `c7i.48xlarge`, `c7i.24xlarge`, `c7i.12xlarge`, `m5.8xlarge`. |
 | `ModelCpuDesiredCapacity` | `1` | |
-| `ModelGpuInstanceType` | `p5en.48xlarge` | GPU tier. Supported for tabular: `g5.8xlarge`, `g5.16xlarge`, `g6.8xlarge`, `g6.16xlarge`, `g6e.4xlarge`, `g6e.8xlarge`, `p4d.24xlarge`, `p5.48xlarge`, `p5en.48xlarge`. Supported for forecasting: `p5.48xlarge`, `p5en.48xlarge`. See [Supported GPU instance types](./deployment-guide.md#supported-gpu-instance-types). |
+| `ModelGpuInstanceType` | `p5en.48xlarge` | GPU tier. Supported for tabular: `g5.8xlarge`, `g5.16xlarge`, `g6.8xlarge`, `g6.16xlarge`, `g6e.4xlarge`, `g6e.8xlarge`, `p4d.24xlarge`, `p5.48xlarge`, `p5en.48xlarge`. Supported for forecasting: `p5.48xlarge`, `p5en.48xlarge`. Nexus `1.7` is supported only on `p5en.48xlarge`. See [Supported GPU instance types](./deployment-guide.md#supported-gpu-instance-types). |
 | `ModelGpuDesiredCapacity` | `1` | |
 | `ModelOrchestrationInstanceType` | `m7i.12xlarge` | Temporal workflow worker (confidential compute). Allowed: `m7i.4xlarge`, `m7i.8xlarge`, `m7i.12xlarge`, `m5.8xlarge`. |
 | `ModelOrchestrationDesiredCapacity` | `1` | Set `0` to disable the Temporal worker tier entirely. |
@@ -103,7 +103,7 @@ For advanced deployments only. Leave all of these at `false` for a standard depl
 | Parameter | Default | Notes |
 |-----------|---------|-------|
 | `ReleaseVersion` | *(none, required)* | The release to deploy, for example `4.0.0`. The stack reads the release from the bundle bucket in your deployment region. |
-| `NexusVersion` | *(empty)* | The Nexus model version to run, for example `3.0`. Empty runs the release default; the `ResolvedNexusVersion` output shows the version in use. A version the release does not include fails the deployment early with the list of supported versions. Nexus `4.0` does not run on `g4dn.8xlarge`; every supported GPU type works. |
+| `NexusVersion` | *(empty)* | The Nexus model version to run, for example `4.0`. Empty runs the newest version in the release (release `4.0.0` runs `3.0`); the `ResolvedNexusVersion` output shows the version in use. A version the release does not include fails the deployment early with the list of supported versions. Nexus `4.0` and newer do not run on `g4dn.8xlarge`; every supported GPU type works. Nexus `1.7` is supported only on `p5en.48xlarge`. |
 | `ImageRegistryUri` | *(empty)* | Empty means the importer loads images into **your own** ECR (`<account>.dkr.ecr.<region>.amazonaws.com/fundamental`) and the platform pulls from there. |
 | `SkipImageImport` | `false` | Leave `false` for automatic import. Set `true` only if you loaded the release into your ECR yourself first; see the [Image Bundle Guide](./image-bundle-guide.md). |
 
